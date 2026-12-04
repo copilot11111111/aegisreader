@@ -15,8 +15,8 @@ class ServerHeader extends StatelessWidget {
   final ValueChanged<bool> onToggleWatermark;
   final VoidCallback? onOpenQuest;
   final VoidCallback? onOpenSpeedTest;
-  final bool enableParallelTransfer;
-  final ValueChanged<bool>? onToggleParallelTransfer;
+  final bool enableSniBypass;
+  final ValueChanged<bool>? onToggleSniBypass;
 
   const ServerHeader({
     super.key,
@@ -31,8 +31,8 @@ class ServerHeader extends StatelessWidget {
     required this.onToggleWatermark,
     this.onOpenQuest,
     this.onOpenSpeedTest,
-    this.enableParallelTransfer = true,
-    this.onToggleParallelTransfer,
+    this.enableSniBypass = true,
+    this.onToggleSniBypass,
   });
 
   @override
@@ -168,8 +168,10 @@ class ServerHeader extends StatelessWidget {
             alignment: WrapAlignment.spaceBetween,
             runSpacing: 6,
             children: [
-              Row(
-                mainAxisSize: MainAxisSize.min,
+              Wrap(
+                crossAxisAlignment: WrapCrossAlignment.center,
+                spacing: 8,
+                runSpacing: 6,
                 children: [
                   const Text(
                     '대상 서비스:',
@@ -179,9 +181,7 @@ class ServerHeader extends StatelessWidget {
                       color: AegisReaderTheme.textPrimary,
                     ),
                   ),
-                  const SizedBox(width: 10),
                   _buildServiceTab('service1', '리디 (RIDI)', serverStatus.service1Active),
-                  const SizedBox(width: 8),
                   _buildServiceTab(
                     'service2',
                     '예스24 (Yes24)',
@@ -189,18 +189,10 @@ class ServerHeader extends StatelessWidget {
                     enabled: !Platform.isMacOS,
                     disabledReason: '미지원',
                   ),
-                  const SizedBox(width: 8),
                   _buildServiceTab('service3', '알라딘 (Aladin)', serverStatus.service3Active),
-                  if (onOpenQuest != null) ...[
-                    const SizedBox(width: 8),
-                    _buildQuestButton(),
-                  ],
-                  if (onOpenSpeedTest != null) ...[
-                    const SizedBox(width: 8),
-                    _buildSpeedTestButton(),
-                  ],
-                  if (onToggleParallelTransfer != null) ...[
-                    const SizedBox(width: 10),
+                  if (onOpenQuest != null) _buildQuestButton(),
+                  if (onOpenSpeedTest != null) _buildSpeedTestButton(),
+                  if (onToggleSniBypass != null)
                     Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
@@ -208,30 +200,29 @@ class ServerHeader extends StatelessWidget {
                           width: 20,
                           height: 20,
                           child: Checkbox(
-                            value: enableParallelTransfer,
+                            value: enableSniBypass,
                             activeColor: AegisReaderTheme.accentColor,
                             materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                            onChanged: (val) => onToggleParallelTransfer!(val ?? true),
+                            onChanged: (val) => onToggleSniBypass!(val ?? true),
                           ),
                         ),
                         const SizedBox(width: 5),
                         GestureDetector(
-                          onTap: () => onToggleParallelTransfer!(!enableParallelTransfer),
+                          onTap: () => onToggleSniBypass!(!enableSniBypass),
                           child: Tooltip(
-                            message: '체크 시: 파일을 청크 단위로 분할하여 다중 스트림으로 동시 업로드/다운로드합니다.\n체크 해제 시: 파일을 분할하지 않고 전체 파일을 단 1개의 단일 요청으로 업로드/다운로드합니다.',
+                            message: '체크 시: aegisreader 서버 HTTPS 요청에 Cloudflare DoH(1.1.1.1) 및 TLS SNI 분할 전송을 적용해 DPI/DNS 차단을 우회합니다.',
                             child: Text(
-                              '분할 전송',
+                              'SNI 우회',
                               style: TextStyle(
                                 fontSize: 12,
-                                fontWeight: enableParallelTransfer ? FontWeight.bold : FontWeight.normal,
-                                color: enableParallelTransfer ? AegisReaderTheme.accentColor : AegisReaderTheme.textMuted,
+                                fontWeight: enableSniBypass ? FontWeight.bold : FontWeight.normal,
+                                color: enableSniBypass ? AegisReaderTheme.accentColor : AegisReaderTheme.textMuted,
                               ),
                             ),
                           ),
                         ),
                       ],
                     ),
-                  ],
                 ],
               ),
               if (selectedService == 'service1' && isPremium)

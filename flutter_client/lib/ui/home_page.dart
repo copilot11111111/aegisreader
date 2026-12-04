@@ -12,6 +12,7 @@ import '../models/device_status.dart';
 import '../models/extracted_device.dart';
 import '../services/api_service.dart';
 import '../services/folder_scanner.dart';
+import '../services/ridi_settings_decryptor.dart';
 import '../services/zip_service.dart';
 import 'theme.dart';
 import 'widgets/server_header.dart';
@@ -53,7 +54,7 @@ class _HomePageState extends State<HomePage> {
   String _selectedService = 'service1';
   ExtractedDevice? _selectedDevice;
   bool _removeWatermark = false;
-  bool _enableParallelTransfer = true;
+  bool _enableSniBypass = true;
   ServerStatus _serverStatus = ServerStatus.offline();
   DeviceStatus? _deviceStatus;
   List<BookItem> _books = [];
@@ -112,6 +113,7 @@ class _HomePageState extends State<HomePage> {
     _deviceIdController.dispose();
     _folderPathController.dispose();
     _outputDirController.dispose();
+    unawaited(_apiService.dispose());
     super.dispose();
   }
 
@@ -177,24 +179,13 @@ class _HomePageState extends State<HomePage> {
     );
   }
 
-  // 2-2. 네트워크 속도 측정 다이얼로그 표시 (20MB/90MB, 단일/분할, 업/다운 모두 100Mbps 이상 시 단일 전송 모드로 자동 전환)
+  // 2-2. 네트워크 속도 측정 다이얼로그 표시 (20MB/90MB, 분할 전송 모드)
   void _showSpeedTestDialog() {
     showDialog(
       context: context,
       builder: (ctx) => SpeedTestDialog(
         apiService: _apiService,
         serverUrl: _serverUrlController.text,
-        enableParallelTransfer: _enableParallelTransfer,
-        onToggleParallelTransfer: (val) {
-          setState(() => _enableParallelTransfer = val);
-        },
-        onSpeedMeasured: (result, autoSwitchedToSingle) {
-          if (autoSwitchedToSingle) {
-            _showTopNotification(
-              '전송 속도(다운: ${result.downloadSpeedMbps.toStringAsFixed(1)} Mbps, 업: ${result.uploadSpeedMbps.toStringAsFixed(1)} Mbps)가 모두 100Mbps 이상으로 감지되어 단일 요청 전송 모드로 자동 전환되었습니다.',
-            );
-          }
-        },
       ),
     );
   }
@@ -299,6 +290,33 @@ class _HomePageState extends State<HomePage> {
     String? walFilePath,
     String? shmFilePath,
   }) async {
+    if (_selectedService == 'service1') {
+      final isDatastore = await RidiSettingsDecryptor.isRidiDatastoreFilePath(filePath);
+      final baseLower = p.basename(filePath).toLowerCase();
+      if (isDatastore || ((baseLower == 'settings' || baseLower == 'device') && !baseLower.endsWith('.json'))) {
+        if (mounted) {
+          setState(() {
+            _isExtractingDeviceId = true;
+            _showExtractProgressBar = false;
+            _extractUploadProgress = 0.0;
+            _extractStatusText = '';
+          });
+        }
+        try {
+          return await RidiSettingsDecryptor.extractDeviceFromSettingsFile(filePath);
+        } finally {
+          if (mounted) {
+            setState(() {
+              _isExtractingDeviceId = false;
+              _showExtractProgressBar = false;
+              _extractUploadProgress = 0.0;
+              _extractStatusText = '';
+            });
+          }
+        }
+      }
+    }
+
     final file = File(filePath);
     final fileLen = await file.length();
     final isOver1Mb = fileLen > 1024 * 1024;
@@ -423,7 +441,8 @@ class _HomePageState extends State<HomePage> {
     }
 
     final defaultGuideReason = _selectedService == 'service1'
-        ? '디바이스 ID를 확인할 수 없습니다. 리디 앱에서 책을 다운로드한 뒤 다시 시도해주세요'
+        ? '리디 Settings 파일에서 유효한 디바이스 ID를 확인할 수 없습니다.\n'
+          '리디북스 PC 앱에 로그인된 상태인지 확인하거나 [파일 직접 선택]으로 scope_v2.json을 선택해주세요.'
         : _selectedService == 'service2'
             ? 'Yes24 Realm 파일에서 유효한 디바이스 ID를 확인할 수 없습니다.\n'
               'Yes24 앱에 로그인한 상태인지 확인하거나 [파일 직접 선택]을 시도해보세요.'
@@ -541,9 +560,12 @@ class _HomePageState extends State<HomePage> {
                 const SizedBox(height: 10),
                 Text(
                   Platform.isMacOS
-                      ? '• 알라딘 최신 디바이스 정보는 NewCrema.sqlite와 -wal 파일에 저장됩니다.\n'
-                        '• -wal 파일까지 함께 권한을 부여하려면 [databases 폴더 선택]을 추천합니다.'
-                      : '• 리디: %appdata%\\Ridibooks\\sentry\\scope_v2.json\n'
+                      ? (_selectedService == 'service1'
+                          ? '• 리디: ~/Library/Application Support/Ridibooks/datastores/global/Settings\n'
+                            '• 키체인(com.ridi.books) 접근 권한이 필요하며, 불가 시 [파일 직접 선택]으로 scope_v2.json을 선택할 수 있습니다.'
+                          : '• 알라딘 최신 디바이스 정보는 NewCrema.sqlite와 -wal 파일에 저장됩니다.\n'
+                            '• -wal 파일까지 함께 권한을 부여하려면 [databases 폴더 선택]을 추천합니다.')
+                      : '• 리디: %appdata%\\Ridibooks\\datastores\\global\\Settings (또는 sentry\\scope_v2.json)\n'
                         '• 예스24: %appdata%\\Yes24eBook\\.db\\Yes24eBook.realm\n'
                         '• 알라딘: %appdata%\\AladinEbookViewer\\data',
                   style: const TextStyle(fontSize: 11, color: AegisReaderTheme.textMuted, height: 1.4),
@@ -583,7 +605,8 @@ class _HomePageState extends State<HomePage> {
   Future<void> _manualPickFileForDeviceId() async {
     String selectedTargetPath = '';
     final defaultGuideReason = _selectedService == 'service1'
-        ? '디바이스 ID를 확인할 수 없습니다. 리디 앱에서 책을 다운로드한 뒤 다시 시도해주세요'
+        ? '선택한 파일(Settings 또는 scope_v2.json)에서 유효한 디바이스 ID를 확인할 수 없습니다.\n'
+          '리디북스 PC 앱에 로그인된 상태인지 확인하거나 다른 파일을 선택해주세요.'
         : _selectedService == 'service2'
             ? '선택한 Realm 파일에서 유효한 디바이스 ID를 찾을 수 없습니다.\n'
               'Yes24 앱에 로그인한 상태인지 확인하거나 올바른 파일을 선택해주세요.'
@@ -611,8 +634,14 @@ class _HomePageState extends State<HomePage> {
         }
       }
 
+      final dialogTitle = _selectedService == 'service1'
+          ? '리디 설정 파일 선택 (Settings 또는 scope_v2.json)'
+          : _selectedService == 'service2'
+              ? '예스24 DB 파일 선택 (Yes24eBook.realm)'
+              : '디바이스 설정/DB 파일 선택 (NewCrema.sqlite / data 및 -wal)';
+
       final result = await FilePicker.platform.pickFiles(
-        dialogTitle: '디바이스 설정/DB 파일 선택 (NewCrema.sqlite 및 -wal)',
+        dialogTitle: dialogTitle,
         type: FileType.any,
         initialDirectory: initialDir,
         allowMultiple: true,
@@ -627,11 +656,17 @@ class _HomePageState extends State<HomePage> {
       for (final f in result.files) {
         final pth = f.path;
         if (pth == null) continue;
+        final baseLower = p.basename(pth).toLowerCase();
         if (pth.endsWith('-wal')) {
           walPath = pth;
         } else if (pth.endsWith('-shm')) {
           shmPath = pth;
-        } else if (pth.endsWith('.sqlite') || pth.endsWith('data') || pth.endsWith('.json') || pth.endsWith('.realm')) {
+        } else if (pth.endsWith('.sqlite') ||
+            pth.endsWith('data') ||
+            pth.endsWith('.json') ||
+            pth.endsWith('.realm') ||
+            baseLower == 'settings' ||
+            baseLower == 'device') {
           primaryPath = pth;
         } else {
           primaryPath ??= pth;
@@ -1204,13 +1239,34 @@ class _HomePageState extends State<HomePage> {
         filePath: dataFilePath,
       );
 
-      // 디바이스 ID 입력창이 비어있다면 추출된 디바이스 ID 자동 반영
+      // 디바이스 ID 입력창이 비어있다면 추출된 디바이스 ID 자동 반영 (macOS는 i-OS/Mac 기기 우선)
       if (_deviceIdController.text.trim().isEmpty && devices.isNotEmpty) {
-        final pcDevice = devices.firstWhere(
-          (d) => d.deviceType == 'PC_Aladin' || d.deviceName.toLowerCase().contains('pc'),
-          orElse: () => devices.first,
-        );
-        _deviceIdController.text = pcDevice.deviceId;
+        final ExtractedDevice preferred;
+        if (Platform.isMacOS || Platform.isIOS) {
+          preferred = devices.firstWhere(
+            (d) =>
+                d.deviceType == 'i-OS' ||
+                d.deviceName.toLowerCase().contains('mac') ||
+                d.deviceName.toLowerCase().contains('ipad') ||
+                d.deviceName.toLowerCase().contains('iphone') ||
+                d.deviceName.toLowerCase().contains('ios') ||
+                RegExp(r'^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$').hasMatch(d.deviceId),
+            orElse: () => devices.firstWhere(
+              (d) => d.deviceType == 'PC_Aladin' || d.deviceName.toLowerCase().contains('pc'),
+              orElse: () => devices.first,
+            ),
+          );
+        } else {
+          preferred = devices.firstWhere(
+            (d) => d.deviceType == 'PC_Aladin' || d.deviceName.toLowerCase().contains('pc'),
+            orElse: () => devices.firstWhere(
+              (d) => d.deviceType == 'i-OS' || d.deviceName.toLowerCase().contains('mac'),
+              orElse: () => devices.first,
+            ),
+          );
+        }
+        _deviceIdController.text = preferred.deviceId;
+        _selectedDevice = preferred;
       }
 
       // 갱신된 캐시로 도서 목록 재매칭
@@ -1382,7 +1438,7 @@ class _HomePageState extends State<HomePage> {
           selectedDevice: _selectedDevice,
           clientType: 'flutter_client',
           removeWatermark: _removeWatermark,
-          parallel: _enableParallelTransfer,
+          parallel: true,
           cancelToken: _currentCancelToken,
           onStatusUpdate: (msg) {
             if (mounted) {
@@ -1425,15 +1481,14 @@ class _HomePageState extends State<HomePage> {
             token: res.token,
             savePath: targetSavePath,
             fileSize: res.sizeBytes,
-            parallel: _enableParallelTransfer,
+            parallel: true,
             cancelToken: _currentCancelToken,
             onReceiveProgress: (rec, total) {
               if (mounted && total > 0) {
                 setState(() {
                   book.progress = rec / total;
-                  book.statusMessage = _enableParallelTransfer
-                      ? '분할 다운로드 중 ${(rec / (1024 * 1024)).toStringAsFixed(1)} / ${(total / (1024 * 1024)).toStringAsFixed(1)} MB'
-                      : '단일 다운로드 중 ${(rec / (1024 * 1024)).toStringAsFixed(1)} / ${(total / (1024 * 1024)).toStringAsFixed(1)} MB';
+                  book.statusMessage =
+                      '분할 다운로드 중 ${(rec / (1024 * 1024)).toStringAsFixed(1)} / ${(total / (1024 * 1024)).toStringAsFixed(1)} MB';
                 });
               }
             },
@@ -1674,8 +1729,11 @@ class _HomePageState extends State<HomePage> {
                           onToggleWatermark: (val) => setState(() => _removeWatermark = val),
                           onOpenQuest: _showQuestDialog,
                           onOpenSpeedTest: _showSpeedTestDialog,
-                          enableParallelTransfer: _enableParallelTransfer,
-                          onToggleParallelTransfer: (val) => setState(() => _enableParallelTransfer = val),
+                          enableSniBypass: _enableSniBypass,
+                          onToggleSniBypass: (val) {
+                            setState(() => _enableSniBypass = val);
+                            _apiService.setSniBypassEnabled(val);
+                          },
                         ),
 
                         if (_selectedService == 'service3') ...[

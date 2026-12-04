@@ -8,6 +8,7 @@ import 'package:dio/dio.dart';
 import 'package:dio/io.dart';
 import 'package:path/path.dart' as p;
 import 'folder_scanner.dart';
+import 'sni_bypass_proxy.dart';
 import '../models/server_status.dart';
 import '../models/device_status.dart';
 import '../models/extracted_device.dart';
@@ -217,8 +218,14 @@ class AegisReaderApiService {
   static final String appVersion = _resolveInitialVersion();
 
   late final Dio _dio;
+  final SniBypassProxy _sniProxy;
+  bool _sniBypassEnabled;
 
-  AegisReaderApiService() {
+  AegisReaderApiService({
+    bool enableSniBypass = true,
+    SniBypassProxy? sniBypassProxy,
+  })  : _sniBypassEnabled = enableSniBypass,
+        _sniProxy = sniBypassProxy ?? SniBypassProxy() {
     _dio = Dio(BaseOptions(
       connectTimeout: const Duration(seconds: 15),
       receiveTimeout: const Duration(seconds: 180),
@@ -228,25 +235,71 @@ class AegisReaderApiService {
       },
     ));
 
-    // Windows OS 커널 TCP Window Scaling(16MB) 및 다중 영구 커넥션 풀(최대 32개) 최적화
-    (_dio.httpClientAdapter as IOHttpClientAdapter).createHttpClient = () {
-      final client = HttpClient();
-      client.maxConnectionsPerHost = 32;
-      client.idleTimeout = const Duration(seconds: 45);
-      client.connectionTimeout = const Duration(seconds: 15);
-      return client;
-    };
+    _configureHttpClientAdapter();
 
-    // pubspec.yaml에서 읽은 최신 버전으로 User-Agent 헤더 갱신 지원
+    // pubspec.yaml에서 읽은 최신 버전으로 User-Agent 헤더 갱신 및 SNI 우회 프록시 지연 기동 지원
     _dio.interceptors.add(
       InterceptorsWrapper(
         onRequest: (options, handler) async {
+          if (_sniBypassEnabled && _sniProxy.port == null) {
+            try {
+              await _sniProxy.ensureStarted();
+            } catch (_) {
+              // 루프백 바인드 실패 시 DIRECT 연결로 폴백
+            }
+          }
           final version = await getAppVersion();
           options.headers['User-Agent'] = 'AegisReader-FlutterClient/$version';
           handler.next(options);
         },
       ),
     );
+  }
+
+  bool get sniBypassEnabled => _sniBypassEnabled;
+
+  void setSniBypassEnabled(bool enabled) {
+    if (_sniBypassEnabled == enabled) return;
+    _sniBypassEnabled = enabled;
+    final oldAdapter = _dio.httpClientAdapter;
+    _configureHttpClientAdapter();
+    oldAdapter.close(force: false);
+  }
+
+  String resolveProxyDirective(Uri uri) {
+    if (!_sniBypassEnabled) return 'DIRECT';
+    if (uri.scheme.toLowerCase() != 'https') return 'DIRECT';
+
+    final host = uri.host.trim().toLowerCase();
+    if (host.isEmpty ||
+        host == 'localhost' ||
+        host.endsWith('.local') ||
+        InternetAddress.tryParse(host) != null) {
+      return 'DIRECT';
+    }
+
+    final port = _sniProxy.port;
+    if (port == null) return 'DIRECT';
+    return 'PROXY 127.0.0.1:$port';
+  }
+
+  void _configureHttpClientAdapter() {
+    // Windows OS 커널 TCP Window Scaling(16MB) 및 다중 영구 커넥션 풀(최대 32개) 최적화
+    _dio.httpClientAdapter = IOHttpClientAdapter(
+      createHttpClient: () {
+        final client = HttpClient();
+        client.maxConnectionsPerHost = 32;
+        client.idleTimeout = const Duration(seconds: 45);
+        client.connectionTimeout = const Duration(seconds: 15);
+        client.findProxy = resolveProxyDirective;
+        return client;
+      },
+    );
+  }
+
+  Future<void> dispose() async {
+    _dio.close(force: true);
+    await _sniProxy.stop();
   }
 
   /// aegisreader API 엔드포인트 URL 정규화
@@ -1497,7 +1550,7 @@ class AegisReaderApiService {
   Future<SpeedTestResult> runSpeedTest({
     String? rawUrl,
     int testBytes = 20 * 1024 * 1024,
-    bool parallel = false,
+    bool parallel = true,
     void Function(SpeedTestProgress progress)? onProgress,
     CancelToken? cancelToken,
   }) async {
@@ -1836,7 +1889,7 @@ class SpeedTestResult {
     required this.uploadDurationMs,
     this.uploadTimedOut = false,
     required this.targetBytes,
-    this.isParallel = false,
+    this.isParallel = true,
   });
 }
 

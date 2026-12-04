@@ -7,16 +7,12 @@ import '../theme.dart';
 class SpeedTestDialog extends StatefulWidget {
   final AegisReaderApiService apiService;
   final String serverUrl;
-  final bool enableParallelTransfer;
-  final ValueChanged<bool>? onToggleParallelTransfer;
-  final void Function(SpeedTestResult result, bool autoSwitchedToSingle)? onSpeedMeasured;
+  final void Function(SpeedTestResult result)? onSpeedMeasured;
 
   const SpeedTestDialog({
     super.key,
     required this.apiService,
     required this.serverUrl,
-    this.enableParallelTransfer = true,
-    this.onToggleParallelTransfer,
     this.onSpeedMeasured,
   });
 
@@ -29,7 +25,6 @@ class _SpeedTestDialogState extends State<SpeedTestDialog> {
   CancelToken? _cancelToken;
 
   int _selectedSizeMb = 20; // 기본 20MB
-  late bool _isParallel;
 
   int? _pingMs;
   double _dlSpeedMBs = 0;
@@ -47,25 +42,15 @@ class _SpeedTestDialogState extends State<SpeedTestDialog> {
   bool _upTimedOut = false;
 
   bool _showWarpRecommendation = false;
-  bool _showWarpUploadBottleneck = false;
 
   int _targetBytes = 20 * 1024 * 1024;
-  String _statusText = '측정 크기(20MB/90MB)와 모드를 선택한 후 측정 시작을 누르세요.';
+  String _statusText = '측정 크기(20MB/90MB)를 선택한 후 측정 시작을 누르세요.';
   String? _errorMessage;
 
   @override
   void initState() {
     super.initState();
-    _isParallel = widget.enableParallelTransfer;
     _targetBytes = _selectedSizeMb * 1024 * 1024;
-  }
-
-  @override
-  void didUpdateWidget(covariant SpeedTestDialog oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (oldWidget.enableParallelTransfer != widget.enableParallelTransfer && !_isRunning) {
-      _isParallel = widget.enableParallelTransfer;
-    }
   }
 
   @override
@@ -107,7 +92,6 @@ class _SpeedTestDialogState extends State<SpeedTestDialog> {
       _upDone = false;
       _upTimedOut = false;
       _showWarpRecommendation = false;
-      _showWarpUploadBottleneck = false;
       _statusText = '서버 응답 지연 시간(Ping) 측정 중...';
       _cancelToken = CancelToken();
     });
@@ -116,7 +100,7 @@ class _SpeedTestDialogState extends State<SpeedTestDialog> {
       final result = await widget.apiService.runSpeedTest(
         rawUrl: widget.serverUrl,
         testBytes: testBytes,
-        parallel: _isParallel,
+        parallel: true,
         cancelToken: _cancelToken,
         onProgress: (prog) {
           if (!mounted) return;
@@ -144,30 +128,9 @@ class _SpeedTestDialogState extends State<SpeedTestDialog> {
 
       if (!mounted) return;
 
-      // 100Mbps 이상 감지 시 단일 요청 모드로 자동 전환
-      bool autoSwitchedToSingle = false;
-      final bothFast = !result.downloadTimedOut &&
-          !result.uploadTimedOut &&
-          result.downloadSpeedMbps >= 100.0 &&
-          result.uploadSpeedMbps >= 100.0;
-
-      if (bothFast) {
-        if (_isParallel) {
-          autoSwitchedToSingle = true;
-          _isParallel = false;
-          widget.onToggleParallelTransfer?.call(false);
-        }
-      }
-
-      // WARP 관련 안내 배너 판별:
-      // 1. 고지연(Ping > 1000ms)인데 속도가 10Mbps 미만인 경우 -> WARP 사용 권장
-      // 2. 이미 WARP(Ping <= 300ms)인데 업로드가 10Mbps 미만인 경우 -> 다중 분할 전송 권장
-      final isHighLatencySlow = !autoSwitchedToSingle &&
-          result.pingMs > 1000 &&
+      // 고지연(Ping > 1000ms)인데 속도가 10Mbps 미만인 경우 -> WARP 사용 권장
+      final isHighLatencySlow = result.pingMs > 1000 &&
           (result.downloadSpeedMbps < 10.0 || result.uploadSpeedMbps < 10.0);
-      final isWarpUploadBottleneck = !autoSwitchedToSingle &&
-          result.pingMs <= 300 &&
-          (result.uploadSpeedMbps < 10.0);
 
       setState(() {
         _isRunning = false;
@@ -187,29 +150,16 @@ class _SpeedTestDialogState extends State<SpeedTestDialog> {
         _upDone = true;
 
         _showWarpRecommendation = isHighLatencySlow;
-        _showWarpUploadBottleneck = isWarpUploadBottleneck;
 
-        if (autoSwitchedToSingle) {
-          _statusText =
-              '속도 측정 완료: 업/다운로드 대역폭이 모두 100Mbps 이상이어서 [단일 전송] 모드로 자동 전환되었습니다.';
-        } else if (result.downloadSpeedMbps >= 100.0 && result.uploadSpeedMbps < 100.0) {
-          _statusText =
-              '속도 측정 완료: 업로드 대역폭(${result.uploadSpeedMbps.toStringAsFixed(1)} Mbps) 확보를 위해 [분할 전송] 모드를 ${_isParallel ? '유지' : '권장'}합니다.';
-        } else if (result.downloadSpeedMbps < 100.0 && result.uploadSpeedMbps >= 100.0) {
-          _statusText =
-              '속도 측정 완료: 다운로드 대역폭(${result.downloadSpeedMbps.toStringAsFixed(1)} Mbps) 확보를 위해 [분할 전송] 모드를 ${_isParallel ? '유지' : '권장'}합니다.';
-        } else if (isHighLatencySlow) {
+        if (isHighLatencySlow) {
           _statusText =
               '속도 측정 완료: 10Mbps 미만 저속이 감지되었습니다. Cloudflare WARP 사용을 권장합니다.';
-        } else if (result.downloadSpeedMbps < 100.0 || result.uploadSpeedMbps < 100.0) {
-          _statusText =
-              '속도 측정 완료: 전송 대역폭 확보를 위해 [분할 전송] 모드를 ${_isParallel ? '유지' : '권장'}합니다.';
         } else {
           _statusText = '속도 측정이 성공적으로 완료되었습니다.';
         }
       });
 
-      widget.onSpeedMeasured?.call(result, autoSwitchedToSingle);
+      widget.onSpeedMeasured?.call(result);
     } catch (e) {
       if (!mounted) return;
       if (_cancelToken?.isCancelled == true) {
@@ -292,7 +242,7 @@ class _SpeedTestDialogState extends State<SpeedTestDialog> {
                         ),
                         SizedBox(height: 3),
                         Text(
-                          '서버와의 전송 대역폭(단일/분할) 및 응답 지연(Ping)을 측정합니다.',
+                          '서버와의 분할 전송 대역폭 및 응답 지연(Ping)을 측정합니다.',
                           style: TextStyle(
                             fontSize: 12,
                             color: AegisReaderTheme.textMuted,
@@ -314,7 +264,7 @@ class _SpeedTestDialogState extends State<SpeedTestDialog> {
 
               const SizedBox(height: 14),
 
-              // 옵션 설정 바 (크기 선택 & 병렬/분할 처리 토글)
+              // 옵션 설정 바 (크기 선택)
               Container(
                 padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
                 decoration: BoxDecoration(
@@ -332,45 +282,6 @@ class _SpeedTestDialogState extends State<SpeedTestDialog> {
                     _buildSizeOption(20, '20MB'),
                     const SizedBox(width: 6),
                     _buildSizeOption(90, '90MB'),
-                    const Spacer(),
-                    // 병렬 처리(분할 전송) 체크박스
-                    SizedBox(
-                      width: 20,
-                      height: 20,
-                      child: Checkbox(
-                        value: _isParallel,
-                        activeColor: AegisReaderTheme.accentColor,
-                        materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                        onChanged: _isRunning
-                            ? null
-                            : (val) {
-                                final newVal = val ?? false;
-                                setState(() => _isParallel = newVal);
-                                widget.onToggleParallelTransfer?.call(newVal);
-                              },
-                      ),
-                    ),
-                    const SizedBox(width: 6),
-                    GestureDetector(
-                      onTap: _isRunning
-                          ? null
-                          : () {
-                              final newVal = !_isParallel;
-                              setState(() => _isParallel = newVal);
-                              widget.onToggleParallelTransfer?.call(newVal);
-                            },
-                      child: Tooltip(
-                        message: '체크 시: 청크 단위 분할 전송\n체크 해제 시: 분할 없이 단일 요청으로 전송합니다.',
-                        child: Text(
-                          '분할 전송',
-                          style: TextStyle(
-                            fontSize: 12,
-                            fontWeight: _isParallel ? FontWeight.bold : FontWeight.normal,
-                            color: _isParallel ? AegisReaderTheme.accentColor : AegisReaderTheme.textMuted,
-                          ),
-                        ),
-                      ),
-                    ),
                   ],
                 ),
               ),
@@ -439,7 +350,7 @@ class _SpeedTestDialogState extends State<SpeedTestDialog> {
               // 3. 다운로드 속도 카드
               _buildSpeedCard(
                 title: '다운로드 속도 ($_selectedSizeMb MB)',
-                modeLabel: _isParallel ? '분할' : '단일',
+                modeLabel: '분할',
                 icon: Icons.download_rounded,
                 accentColor: Colors.lightGreenAccent,
                 speedMBs: _dlSpeedMBs,
@@ -457,7 +368,7 @@ class _SpeedTestDialogState extends State<SpeedTestDialog> {
               // 4. 업로드 속도 카드
               _buildSpeedCard(
                 title: '업로드 속도 ($_selectedSizeMb MB)',
-                modeLabel: _isParallel ? '분할' : '단일',
+                modeLabel: '분할',
                 icon: Icons.upload_rounded,
                 accentColor: Colors.deepPurpleAccent,
                 speedMBs: _upSpeedMBs,
@@ -521,48 +432,6 @@ class _SpeedTestDialogState extends State<SpeedTestDialog> {
                           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
                           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
                           elevation: 0,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ],
-
-              // 4-2. WARP 연결 중 업로드 단일 스트림 병목 안내 배너
-              if (_showWarpUploadBottleneck) ...[
-                const SizedBox(height: 12),
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-                  decoration: BoxDecoration(
-                    color: Colors.cyan.withValues(alpha: 0.12),
-                    borderRadius: BorderRadius.circular(10),
-                    border: Border.all(
-                      color: Colors.cyanAccent.withValues(alpha: 0.45),
-                      width: 1.2,
-                    ),
-                  ),
-                  child: Row(
-                    children: [
-                      const Icon(Icons.info_outline_rounded, color: Colors.cyanAccent, size: 24),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            const Text(
-                              'WARP 연결 중 단일 스트림 업로드 제약 감지',
-                              style: TextStyle(
-                                fontSize: 12,
-                                fontWeight: FontWeight.bold,
-                                color: Colors.cyanAccent,
-                              ),
-                            ),
-                            const SizedBox(height: 3),
-                            Text(
-                              '상단의 [분할 전송] 모드를 켜면 병렬 전송으로 대역폭을 최대화할 수 있습니다.',
-                              style: TextStyle(fontSize: 11, color: AegisReaderTheme.textPrimary.withValues(alpha: 0.9)),
-                            ),
-                          ],
                         ),
                       ),
                     ],

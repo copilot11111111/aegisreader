@@ -277,11 +277,11 @@ class FolderScanner {
     if (Platform.isMacOS) {
       final homeCandidates = getMacOSHomeCandidates();
       switch (serviceId) {
-        case 'service1': // 리디: ~/Library/Application Support/Ridibooks/sentry/scope_v2.json
+        case 'service1': // 리디: ~/Library/Application Support/Ridibooks/datastores/global/Settings
           final ridiCandidates = <String>[];
           for (final h in homeCandidates) {
-            ridiCandidates.add(p.join(h, 'Library', 'Application Support', 'Ridibooks', 'sentry', 'scope_v2.json'));
-            ridiCandidates.add(p.join(h, 'Library', 'Application Support', 'Ridibooks', 'scope_v2.json'));
+            ridiCandidates.add(p.join(h, 'Library', 'Application Support', 'Ridibooks', 'datastores', 'global', 'Settings'));
+            ridiCandidates.add(p.join(h, 'Library', 'Application Support', 'Ridibooks', 'datastores', 'global', 'device'));
           }
           for (final cand in ridiCandidates) {
             try {
@@ -337,10 +337,10 @@ class FolderScanner {
     final appData = Platform.environment['APPDATA'] ?? '';
 
     switch (serviceId) {
-      case 'service1': // 리디: %appdata%\Ridibooks\sentry\scope_v2.json
+      case 'service1': // 리디: %appdata%\Ridibooks\datastores\global\Settings
         final candidates = [
-          p.join(appData, 'Ridibooks', 'sentry', 'scope_v2.json'),
-          p.join(appData, 'Ridibooks', 'scope_v2.json'),
+          p.join(appData, 'Ridibooks', 'datastores', 'global', 'Settings'),
+          p.join(appData, 'Ridibooks', 'datastores', 'global', 'device'),
         ];
         for (final c in candidates) {
           if (File(c).existsSync()) return c;
