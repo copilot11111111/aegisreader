@@ -17,6 +17,10 @@ class ServerHeader extends StatelessWidget {
   final VoidCallback? onOpenSpeedTest;
   final bool enableSniBypass;
   final ValueChanged<bool>? onToggleSniBypass;
+  final bool service3Disabled;
+  final String? service3DisabledReason;
+  final String? service3DisabledMessage;
+  final bool? isMacOsOverride;
 
   const ServerHeader({
     super.key,
@@ -33,12 +37,17 @@ class ServerHeader extends StatelessWidget {
     this.onOpenSpeedTest,
     this.enableSniBypass = true,
     this.onToggleSniBypass,
+    this.service3Disabled = false,
+    this.service3DisabledReason,
+    this.service3DisabledMessage,
+    this.isMacOsOverride,
   });
 
   @override
   Widget build(BuildContext context) {
     final isOnline = serverStatus.online;
     final isServiceActive = serverStatus.isServiceActive(selectedService);
+    final isMacOs = isMacOsOverride ?? Platform.isMacOS;
 
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
@@ -186,10 +195,18 @@ class ServerHeader extends StatelessWidget {
                     'service2',
                     '예스24 (Yes24)',
                     serverStatus.service2Active,
-                    enabled: !Platform.isMacOS,
+                    enabled: !isMacOs,
                     disabledReason: '미지원',
                   ),
-                  _buildServiceTab('service3', '알라딘 (Aladin)', serverStatus.service3Active),
+                  _buildServiceTab(
+                    'service3',
+                    '알라딘 (Aladin)',
+                    serverStatus.service3Active,
+                    enabled: !service3Disabled,
+                    disabledReason: service3DisabledReason ?? '미지원 버전',
+                    disabledTooltip:
+                        service3DisabledMessage ?? 'macOS 알라딘은 데이터 보호 키체인을 사용하는 지원하지 않는 버전입니다.',
+                  ),
                   if (onOpenQuest != null) _buildQuestButton(),
                   if (onOpenSpeedTest != null) _buildSpeedTestButton(),
                   if (onToggleSniBypass != null)
@@ -246,6 +263,35 @@ class ServerHeader extends StatelessWidget {
             ],
           ),
 
+          if (service3Disabled) ...[
+            const SizedBox(height: 8),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+              decoration: BoxDecoration(
+                color: AegisReaderTheme.errorColor.withValues(alpha: 0.12),
+                borderRadius: BorderRadius.circular(6),
+                border: Border.all(color: AegisReaderTheme.errorColor.withValues(alpha: 0.35)),
+              ),
+              child: Row(
+                children: [
+                  const Icon(Icons.block_rounded, size: 15, color: AegisReaderTheme.errorColor),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      service3DisabledMessage ??
+                          'macOS 알라딘은 데이터 보호 키체인을 사용하는 지원하지 않는 버전입니다.',
+                      style: const TextStyle(
+                        fontSize: 11.5,
+                        color: AegisReaderTheme.errorColor,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+
           if (!isServiceActive && isOnline) ...[
             const SizedBox(height: 8),
             Container(
@@ -278,6 +324,7 @@ class ServerHeader extends StatelessWidget {
     bool active, {
     bool enabled = true,
     String? disabledReason,
+    String? disabledTooltip,
   }) {
     final isSelected = selectedService == serviceId;
 
@@ -348,7 +395,7 @@ class ServerHeader extends StatelessWidget {
 
     if (!enabled) {
       return Tooltip(
-        message: 'macOS에서는 지원되지 않는 서비스입니다.',
+        message: disabledTooltip ?? 'macOS에서는 지원되지 않는 서비스입니다.',
         child: child,
       );
     }

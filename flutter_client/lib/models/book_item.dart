@@ -18,7 +18,7 @@ class BookItem {
   final String? datFilePath;
   final String? metaFilePath;
   final String? clientBookPath;
-  final String? bookNo;
+  String? bookNo;
   final String? userNo;
   String? detectedTitle;
   String? savedFileName;

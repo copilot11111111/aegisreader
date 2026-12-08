@@ -67,8 +67,14 @@ class FolderScanner {
   }
 
   /// 현재 플랫폼에서 해당 서비스 지원 여부 반환
-  static bool isServiceSupported(String serviceId) {
+  static bool isServiceSupported(
+    String serviceId, {
+    bool isMacOsAladinUnsupported = false,
+  }) {
     if (Platform.isMacOS && serviceId == 'service2') {
+      return false;
+    }
+    if (Platform.isMacOS && serviceId == 'service3' && isMacOsAladinUnsupported) {
       return false;
     }
     return true;
@@ -930,13 +936,92 @@ foreach (\$line in \$lines) {
   static Map<String, dynamic>? _cachedAladinUser;
   static Map<String, dynamic>? get cachedAladinUser => _cachedAladinUser != null ? Map.unmodifiable(_cachedAladinUser!) : null;
 
-  /// '디바이스 ID 추출' 시 data DB에서 읽어온 사용자 정보(User) 캐싱
-  static void cacheAladinUser(dynamic user) {
-    if (user is Map<String, dynamic>) {
-      _cachedAladinUser = Map<String, dynamic>.from(user);
-    } else if (user is Map) {
-      _cachedAladinUser = Map<String, dynamic>.from(user);
+  static String? _aladinAuthToken;
+  static String? _aladinAuthUserId;
+  static String? _aladinAuthUserNo;
+  static int? _aladinAuthCustKey;
+
+  static String? get aladinAuthToken => _aladinAuthToken;
+  static String? get aladinAuthUserId => _aladinAuthUserId;
+  static String? get aladinAuthUserNo => _aladinAuthUserNo;
+  static int? get aladinAuthCustKey => _aladinAuthCustKey;
+  static bool get hasAladinAuthToken =>
+      _aladinAuthToken != null && _aladinAuthToken!.trim().startsWith('eyJ');
+
+  /// 직접 로그인 API로 획득한 알라딘 JWT 세션을 메모리(비영구)에 저장합니다.
+  static void setAladinAuthSession({
+    required String authToken,
+    String? userId,
+    String? userNo,
+    int? custKey,
+  }) {
+    final cleanToken = authToken.trim();
+    _aladinAuthToken = cleanToken.isNotEmpty ? cleanToken : null;
+    if (userId != null && userId.trim().isNotEmpty) {
+      _aladinAuthUserId = userId.trim();
     }
+    if (userNo != null && userNo.trim().isNotEmpty) {
+      _aladinAuthUserNo = userNo.trim();
+    }
+    if (custKey != null && custKey > 0) {
+      _aladinAuthCustKey = custKey;
+    }
+
+    final merged = Map<String, dynamic>.from(_cachedAladinUser ?? const {});
+    if (_aladinAuthToken != null) merged['authToken'] = _aladinAuthToken;
+    if (_aladinAuthUserId != null) merged['userId'] = _aladinAuthUserId;
+    if (_aladinAuthUserNo != null) merged['userNo'] = _aladinAuthUserNo;
+    if (_aladinAuthCustKey != null) merged['custKey'] = _aladinAuthCustKey;
+    _cachedAladinUser = merged;
+  }
+
+  /// 메모리에 보관된 알라딘 로그인 세션을 초기화합니다.
+  static void clearAladinAuthSession() {
+    _aladinAuthToken = null;
+    _aladinAuthUserId = null;
+    _aladinAuthUserNo = null;
+    _aladinAuthCustKey = null;
+
+    if (_cachedAladinUser != null) {
+      final updated = Map<String, dynamic>.from(_cachedAladinUser!);
+      final existingAuth = updated['authToken']?.toString().trim() ?? '';
+      if (existingAuth.startsWith('eyJ')) {
+        updated.remove('authToken');
+      }
+      _cachedAladinUser = updated;
+    }
+  }
+
+  /// 도서 폴더 내에 구버전 오프라인 복호화용 rights.xml이 존재하는지 확인합니다.
+  static bool hasAladinRightsXml(String bookDirPath) {
+    if (bookDirPath.trim().isEmpty) return false;
+    final dir = Directory(bookDirPath);
+    if (!dir.existsSync()) return false;
+    return File(p.join(bookDirPath, 'META-INF', 'rights.xml')).existsSync() ||
+        File(p.join(bookDirPath, 'rights.xml')).existsSync();
+  }
+
+  /// '디바이스 ID 추출' 시 data DB에서 읽어온 사용자 정보(User) 캐싱 (기존 로그인 세션 JWT 보존)
+  static void cacheAladinUser(dynamic user) {
+    if (user is! Map) return;
+    final incoming = Map<String, dynamic>.from(user);
+    final merged = Map<String, dynamic>.from(_cachedAladinUser ?? const {});
+    for (final entry in incoming.entries) {
+      final val = entry.value;
+      if (val == null) continue;
+      if (val is String && val.trim().isEmpty) continue;
+      if (val is num && val == 0 && merged[entry.key] is num && (merged[entry.key] as num) > 0) {
+        continue;
+      }
+      merged[entry.key] = val;
+    }
+    if (hasAladinAuthToken) {
+      merged['authToken'] = _aladinAuthToken;
+    }
+    if (_aladinAuthCustKey != null && _aladinAuthCustKey! > 0) {
+      merged['custKey'] ??= _aladinAuthCustKey;
+    }
+    _cachedAladinUser = merged;
   }
 
   /// '디바이스 ID 추출' 시 data DB에서 읽어온 알라딘 도서 메타데이터(PurchaseList) 캐싱
@@ -973,11 +1058,17 @@ foreach (\$line in \$lines) {
           matched = true;
         } else if (ebookId.isNotEmpty && (fileName.toLowerCase() == ebookId || bookPathNorm.contains(ebookId))) {
           matched = true;
-        } else if (filePathNorm.isNotEmpty && (bookPathNorm.endsWith(filePathNorm) || filePathNorm.endsWith(bookPathNorm))) {
+        } else if (filePathNorm.isNotEmpty &&
+            (bookPathNorm.endsWith(filePathNorm) ||
+                filePathNorm.endsWith(bookPathNorm) ||
+                filePathNorm == fileName.toLowerCase())) {
           matched = true;
         }
 
         if (matched) {
+          if (itemId.isNotEmpty && itemId != '0') {
+            book.bookNo = itemId;
+          }
           book.downloadKeyId = pItem['downloadKeyId']?.toString();
           book.downloadKeyEnc = pItem['downloadKeyEnc']?.toString();
           final drmTypeNum = pItem['drmType'];
@@ -1296,6 +1387,235 @@ foreach (\$line in \$lines) {
     // 이름순 정렬
     results.sort((a, b) => a.displayName.toLowerCase().compareTo(b.displayName.toLowerCase()));
     return results;
+  }
+
+  /// macOS 알라딘 앱 버전이 데이터 보호 키체인 적용 버전(2026.6.11 이상)인지 판별합니다.
+  static bool isUnsupportedMacOsAladinVersion(String? version) {
+    if (version == null || version.trim().isEmpty) return false;
+    final rawParts = version.trim().split('.');
+    final parsed = <int>[];
+    for (final part in rawParts) {
+      final match = RegExp(r'^\d+').firstMatch(part.trim());
+      if (match == null) return false;
+      parsed.add(int.parse(match.group(0)!));
+    }
+    if (parsed.isEmpty) return false;
+    const minVersion = [2026, 6, 11];
+    for (int i = 0; i < minVersion.length; i++) {
+      final v = i < parsed.length ? parsed[i] : 0;
+      if (v > minVersion[i]) return true;
+      if (v < minVersion[i]) return false;
+    }
+    return true;
+  }
+
+  /// XML Info.plist 문자열에서 CFBundleShortVersionString 값을 추출합니다.
+  static String? parseCfBundleShortVersionFromPlist(String plistXml) {
+    final match = RegExp(
+      r'<key>\s*CFBundleShortVersionString\s*</key>\s*<string>\s*([^<\s]+)\s*</string>',
+      caseSensitive: false,
+    ).firstMatch(plistXml);
+    return match?.group(1)?.trim();
+  }
+
+  /// SQLite/WAL 원시 바이트에서 데이터 보호 키체인 전용 마커(ZBOOKMETA 또는 e1:) 존재 여부를 검사합니다.
+  static bool hasDataProtectionMarkersInSqliteBytes(Uint8List bytes) {
+    if (bytes.isEmpty) return false;
+    final latin = String.fromCharCodes(bytes);
+    if (latin.contains('CREATE TABLE ZBOOKMETA')) {
+      return true;
+    }
+    return RegExp(r'e1:[A-Za-z0-9+/]{24,}={0,2}').hasMatch(latin);
+  }
+
+  /// 도서 디렉터리 내 META-INF/encryption.xml 또는 OEBPS/content.opf는 있지만 rights.xml이 없는 이관 도서를 감지합니다.
+  static bool hasMigratedBookWithoutRightsXml(String booksDirPath) {
+    if (booksDirPath.trim().isEmpty) return false;
+    final dir = Directory(booksDirPath);
+    if (!dir.existsSync()) return false;
+    try {
+      for (final entity in dir.listSync(followLinks: false)) {
+        if (entity is! Directory) continue;
+        final hasBookStructure =
+            File(p.join(entity.path, 'META-INF', 'encryption.xml')).existsSync() ||
+            File(p.join(entity.path, 'OEBPS', 'content.opf')).existsSync();
+        if (hasBookStructure && !hasAladinRightsXml(entity.path)) {
+          return true;
+        }
+      }
+    } catch (_) {}
+    return false;
+  }
+
+  static Future<String?> _readPlistVersion(File plistFile) async {
+    try {
+      final bytes = await plistFile.readAsBytes();
+      if (bytes.length >= 6 && String.fromCharCodes(bytes.sublist(0, 6)) == 'bplist') {
+        if (Platform.isMacOS) {
+          try {
+            final res = await Process.run('/usr/bin/plutil', [
+              '-extract',
+              'CFBundleShortVersionString',
+              'raw',
+              plistFile.path,
+            ]);
+            if (res.exitCode == 0) {
+              final ver = res.stdout.toString().trim();
+              if (ver.isNotEmpty) return ver;
+            }
+          } catch (_) {}
+        }
+        return null;
+      }
+      final xmlText = utf8.decode(bytes, allowMalformed: true);
+      return parseCfBundleShortVersionFromPlist(xmlText);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// macOS 알라딘(service3)이 데이터 보호 키체인을 사용하는 미지원 버전인지 탐지합니다.
+  static Future<MacOsAladinSupportResult> detectMacOsAladinDataProtectionKeychain({
+    bool? isMacOsOverride,
+    List<String>? appBundlePathsOverride,
+    String? sqlitePathOverride,
+    String? booksDirPathOverride,
+  }) async {
+    final isMacOs = isMacOsOverride ?? Platform.isMacOS;
+    if (!isMacOs) {
+      return const MacOsAladinSupportResult(usesDataProtectionKeychain: false);
+    }
+
+    String? detectedVersion;
+
+    // 1. 앱 번들 Info.plist 버전 확인 (2026.6.11+)
+    final List<String> bundleCandidates = [];
+    if (appBundlePathsOverride != null) {
+      bundleCandidates.addAll(appBundlePathsOverride);
+    } else if (Platform.isMacOS) {
+      const appNames = ['AladinEbook.app', 'Aladin ebook.app', '알라딘 ebook.app'];
+      for (final name in appNames) {
+        bundleCandidates.add('/Applications/$name');
+      }
+      for (final home in getMacOSHomeCandidates()) {
+        for (final name in appNames) {
+          bundleCandidates.add(p.join(home, 'Applications', name));
+        }
+      }
+      try {
+        final appsDir = Directory('/Applications');
+        if (appsDir.existsSync()) {
+          for (final ent in appsDir.listSync(followLinks: false)) {
+            if (ent is Directory && ent.path.toLowerCase().endsWith('.app')) {
+              final plistFile = File(p.join(ent.path, 'Contents', 'Info.plist'));
+              if (plistFile.existsSync()) {
+                try {
+                  final raw = utf8.decode(plistFile.readAsBytesSync(), allowMalformed: true);
+                  if (raw.contains('kr.co.aladin.eBookViewer') && !bundleCandidates.contains(ent.path)) {
+                    bundleCandidates.add(ent.path);
+                  }
+                } catch (_) {}
+              }
+            }
+          }
+        }
+      } catch (_) {}
+    }
+
+    for (final bundlePath in bundleCandidates) {
+      final plistFile = bundlePath.toLowerCase().endsWith('.plist')
+          ? File(bundlePath)
+          : File(p.join(bundlePath, 'Contents', 'Info.plist'));
+      if (!plistFile.existsSync()) continue;
+      final ver = await _readPlistVersion(plistFile);
+      if (ver != null && ver.isNotEmpty) {
+        detectedVersion ??= ver;
+        if (isUnsupportedMacOsAladinVersion(ver)) {
+          return MacOsAladinSupportResult(
+            usesDataProtectionKeychain: true,
+            detectedVersion: ver,
+            reason: 'Info.plist 버전 감지 ($ver)',
+          );
+        }
+      }
+    }
+
+    // 2. NewCrema.sqlite 및 -wal 내부의 ZBOOKMETA / e1: 마커 확인
+    final sqlitePath = sqlitePathOverride ??
+        (Platform.isMacOS ? getDefaultDeviceIdFilePath('service3') : '');
+    if (sqlitePath.isNotEmpty) {
+      for (final targetPath in [sqlitePath, '$sqlitePath-wal']) {
+        final f = File(targetPath);
+        if (!f.existsSync()) continue;
+        try {
+          if (await f.length() <= 100 * 1024 * 1024) {
+            final bytes = await f.readAsBytes();
+            if (hasDataProtectionMarkersInSqliteBytes(bytes)) {
+              return MacOsAladinSupportResult(
+                usesDataProtectionKeychain: true,
+                detectedVersion: detectedVersion,
+                reason: 'NewCrema.sqlite 데이터 보호 키체인(e1:/ZBOOKMETA) 감지',
+              );
+            }
+          }
+        } catch (_) {}
+      }
+
+      if (appBundlePathsOverride == null &&
+          sqlitePathOverride == null &&
+          Platform.isMacOS &&
+          File(sqlitePath).existsSync()) {
+        try {
+          final res = await Process.run('/usr/bin/sqlite3', [
+            sqlitePath,
+            "SELECT name FROM sqlite_master WHERE type='table' AND name='ZBOOKMETA' UNION ALL SELECT ZDEVICEID FROM ZDEVICEINFO WHERE ZDEVICEID LIKE 'e1:%' LIMIT 1;",
+          ]);
+          if (res.exitCode == 0 && res.stdout.toString().trim().isNotEmpty) {
+            return MacOsAladinSupportResult(
+              usesDataProtectionKeychain: true,
+              detectedVersion: detectedVersion,
+              reason: 'NewCrema.sqlite 쿼리 데이터 보호 키체인 감지',
+            );
+          }
+        } catch (_) {}
+      }
+    }
+
+    // 3. 도서 폴더 내 rights.xml 제거(BookMetaStore 이관) 여부 확인
+    final booksDir = booksDirPathOverride ??
+        (Platform.isMacOS ? getDefaultLibraryPath('service3') : '');
+    if (booksDir.isNotEmpty && hasMigratedBookWithoutRightsXml(booksDir)) {
+      return MacOsAladinSupportResult(
+        usesDataProtectionKeychain: true,
+        detectedVersion: detectedVersion,
+        reason: 'rights.xml 이관(BookMetaStore) 감지',
+      );
+    }
+
+    return MacOsAladinSupportResult(
+      usesDataProtectionKeychain: false,
+      detectedVersion: detectedVersion,
+    );
+  }
+}
+
+/// macOS 알라딘(service3) 데이터 보호 키체인 사용 여부 판별 결과
+class MacOsAladinSupportResult {
+  final bool usesDataProtectionKeychain;
+  final String? detectedVersion;
+  final String? reason;
+
+  const MacOsAladinSupportResult({
+    required this.usesDataProtectionKeychain,
+    this.detectedVersion,
+    this.reason,
+  });
+
+  String get displayMessage {
+    if (detectedVersion != null && detectedVersion!.isNotEmpty) {
+      return 'macOS 알라딘(버전 $detectedVersion)은 데이터 보호 키체인을 사용하는 지원하지 않는 버전입니다.';
+    }
+    return 'macOS 알라딘은 데이터 보호 키체인을 사용하는 지원하지 않는 버전입니다.';
   }
 }
 
