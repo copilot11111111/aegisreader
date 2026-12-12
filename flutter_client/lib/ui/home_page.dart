@@ -49,6 +49,11 @@ class _HomePageState extends State<HomePage> {
     'service2': null,
     'service3': null,
   };
+  final Map<String, ExtractedDevice?> _serviceSelectedDevices = {
+    'service1': null,
+    'service2': null,
+    'service3': null,
+  };
 
   // 상태 플래그
   String _selectedService = 'service1';
@@ -67,7 +72,6 @@ class _HomePageState extends State<HomePage> {
   bool _isScanningFolder = false;
   bool _isProcessingBatch = false;
   bool _cancelRequested = false;
-  bool _isAladinLoggingIn = false;
   bool _isService3UnsupportedOnMacOs = false;
   String? _service3UnsupportedMessage;
 
@@ -137,11 +141,11 @@ class _HomePageState extends State<HomePage> {
   }
 
   void _markMacOsService3Unsupported(String message) {
-    FolderScanner.clearAladinAuthSession();
     final wasService3 = _selectedService == 'service3';
     if (wasService3) {
       _serviceDeviceIds['service3'] = _deviceIdController.text;
       _serviceDeviceStatuses['service3'] = _deviceStatus;
+      _serviceSelectedDevices['service3'] = _selectedDevice;
     }
     setState(() {
       _isService3UnsupportedOnMacOs = true;
@@ -155,7 +159,7 @@ class _HomePageState extends State<HomePage> {
         }
         _folderPathController.text = FolderScanner.getDefaultLibraryPath('service1');
         _books.clear();
-        _selectedDevice = null;
+        _selectedDevice = _serviceSelectedDevices['service1'];
       }
     });
     _showTopNotification(message, isError: true);
@@ -196,6 +200,7 @@ class _HomePageState extends State<HomePage> {
     // 현재 서비스의 ID 및 상태 저장
     _serviceDeviceIds[_selectedService] = _deviceIdController.text;
     _serviceDeviceStatuses[_selectedService] = _deviceStatus;
+    _serviceSelectedDevices[_selectedService] = _selectedDevice;
 
     setState(() {
       _selectedService = newService;
@@ -204,6 +209,8 @@ class _HomePageState extends State<HomePage> {
       final restoredId = _serviceDeviceIds[newService] ?? '';
       _deviceIdController.text = restoredId;
       _deviceStatus = _serviceDeviceStatuses[newService];
+      _selectedDevice = _serviceSelectedDevices[newService] ??
+          (newService == 'service3' ? FolderScanner.findCachedAladinDevice(restoredId) : null);
 
       // 프리미엄 상태가 아니면 워터마크 제거 비활성화
       if (_deviceStatus?.isPremium != true) {
@@ -247,6 +254,10 @@ class _HomePageState extends State<HomePage> {
   void _onDeviceIdChanged(String newText) {
     final trimmed = newText.trim();
     _serviceDeviceIds[_selectedService] = trimmed;
+    _selectedDevice = (_selectedService == 'service3')
+        ? FolderScanner.findCachedAladinDevice(trimmed)
+        : (_selectedDevice?.deviceId.trim() == trimmed ? _selectedDevice : null);
+    _serviceSelectedDevices[_selectedService] = _selectedDevice;
     _deviceIdDebounceTimer?.cancel();
 
     if (_deviceStatus != null) {
@@ -262,9 +273,12 @@ class _HomePageState extends State<HomePage> {
         FolderScanner.decryptAladinStrings([trimmed]).then((decrypted) {
           if (mounted && decrypted.isNotEmpty && !decrypted.first.startsWith('TPM1:') && !decrypted.first.startsWith('DP1:')) {
             final cleanId = decrypted.first;
+            final matched = FolderScanner.findCachedAladinDevice(cleanId);
             setState(() {
               _deviceIdController.text = cleanId;
               _serviceDeviceIds['service3'] = cleanId;
+              _selectedDevice = matched;
+              _serviceSelectedDevices['service3'] = matched;
             });
             _checkDeviceId(silent: true);
           }
@@ -297,10 +311,13 @@ class _HomePageState extends State<HomePage> {
         final decrypted = await FolderScanner.decryptAladinStrings([devId]);
         if (decrypted.isNotEmpty && !decrypted.first.startsWith('TPM1:') && !decrypted.first.startsWith('DP1:')) {
           devId = decrypted.first;
+          final matched = FolderScanner.findCachedAladinDevice(devId);
           if (mounted) {
             setState(() {
               _deviceIdController.text = devId;
               _serviceDeviceIds['service3'] = devId;
+              _selectedDevice = matched;
+              _serviceSelectedDevices['service3'] = matched;
             });
           }
         }
@@ -591,6 +608,7 @@ class _HomePageState extends State<HomePage> {
     if (validDevices.length == 1) {
       final extracted = validDevices.first;
       _selectedDevice = extracted;
+      _serviceSelectedDevices[_selectedService] = extracted;
       final extractedId = extracted.deviceId;
       _deviceIdController.text = extractedId;
       _serviceDeviceIds[_selectedService] = extractedId;
@@ -935,6 +953,7 @@ class _HomePageState extends State<HomePage> {
                       borderRadius: BorderRadius.circular(10),
                       onTap: () {
                         _selectedDevice = device;
+                        _serviceSelectedDevices[_selectedService] = device;
                         _deviceIdController.text = id;
                         _serviceDeviceIds[_selectedService] = id;
                         if (_selectedService == 'service3' && _books.isNotEmpty) {
@@ -1042,6 +1061,7 @@ class _HomePageState extends State<HomePage> {
                             ElevatedButton.icon(
                               onPressed: () {
                                 _selectedDevice = device;
+                                _serviceSelectedDevices[_selectedService] = device;
                                 _deviceIdController.text = id;
                                 _serviceDeviceIds[_selectedService] = id;
                                 if (_selectedService == 'service3' && _books.isNotEmpty) {
@@ -1342,7 +1362,23 @@ class _HomePageState extends State<HomePage> {
           );
         }
         _deviceIdController.text = preferred.deviceId;
+        _serviceDeviceIds['service3'] = preferred.deviceId;
         _selectedDevice = preferred;
+        _serviceSelectedDevices['service3'] = preferred;
+      } else if (_deviceIdController.text.trim().isNotEmpty && usableDevices.isNotEmpty) {
+        final currentIdLower = _deviceIdController.text.trim().toLowerCase();
+        ExtractedDevice? matched;
+        for (final d in usableDevices) {
+          if (d.deviceId.trim().toLowerCase() == currentIdLower) {
+            matched = d;
+            break;
+          }
+        }
+        matched ??= FolderScanner.findCachedAladinDevice(_deviceIdController.text.trim());
+        if (matched != null) {
+          _selectedDevice = matched;
+          _serviceSelectedDevices['service3'] = matched;
+        }
       }
 
       // 갱신된 캐시로 도서 목록 재매칭
@@ -1357,173 +1393,6 @@ class _HomePageState extends State<HomePage> {
     } catch (e) {
       // ignore: avoid_print
       return false;
-    }
-  }
-
-  void _handleAladinLogout() {
-    FolderScanner.clearAladinAuthSession();
-    setState(() {});
-    _showSnackBar('알라딘 로그인이 해제되었습니다.');
-  }
-
-  Future<bool> _showAladinLoginDialog() async {
-    final deviceId = _deviceIdController.text.trim();
-    if (deviceId.isEmpty) {
-      _showSnackBar('먼저 키체인 접근 앱에서 확인한 Device ID를 입력한 뒤 알라딘 로그인을 진행해주세요.', isError: true);
-      return false;
-    }
-
-    final initialUserId = FolderScanner.aladinAuthUserId ??
-        FolderScanner.cachedAladinUser?['userId']?.toString().trim() ??
-        '';
-    final userIdCtrl = TextEditingController(text: initialUserId);
-    final pwCtrl = TextEditingController();
-    bool submitting = false;
-    bool obscurePw = true;
-    String? errorText;
-
-    try {
-      final loggedIn = await showDialog<bool>(
-        context: context,
-        barrierDismissible: !submitting,
-        builder: (ctx) => StatefulBuilder(
-          builder: (ctx, setDialogState) {
-            Future<void> submit() async {
-              if (submitting) return;
-              final uid = userIdCtrl.text.trim();
-              final pw = pwCtrl.text;
-              if (uid.isEmpty || pw.isEmpty) {
-                setDialogState(() {
-                  errorText = '알라딘 아이디와 비밀번호를 모두 입력해주세요.';
-                });
-                return;
-              }
-              setDialogState(() {
-                submitting = true;
-                errorText = null;
-              });
-              if (mounted) {
-                setState(() => _isAladinLoggingIn = true);
-              }
-              try {
-                final res = await _apiService.loginAladin(
-                  userId: uid,
-                  password: pw,
-                  deviceId: deviceId,
-                  deviceName: _selectedDevice?.deviceName,
-                  deviceType: _selectedDevice?.deviceType,
-                );
-                if (mounted) {
-                  setState(() {
-                    _selectedDevice = res.matchedDevice ?? _selectedDevice;
-                    _isAladinLoggingIn = false;
-                  });
-                  _showTopNotification('알라딘 로그인 성공 (${res.userId})');
-                }
-                if (ctx.mounted) {
-                  Navigator.of(ctx).pop(true);
-                }
-              } catch (e) {
-                final msg = e.toString().replaceFirst('Exception: ', '');
-                if (mounted) {
-                  setState(() => _isAladinLoggingIn = false);
-                }
-                if (ctx.mounted) {
-                  setDialogState(() {
-                    submitting = false;
-                    errorText = msg;
-                  });
-                }
-              }
-            }
-
-            return AlertDialog(
-              title: const Row(
-                children: [
-                  Icon(Icons.login, color: AegisReaderTheme.secondaryColor, size: 20),
-                  SizedBox(width: 8),
-                  Text('알라딘 계정 로그인', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15)),
-                ],
-              ),
-              content: SizedBox(
-                width: 400,
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    const Text(
-                      '최신 macOS 알라딘 앱 도서는 라이선스 발급을 위해 알라딘 로그인이 필요합니다.',
-                      style: TextStyle(fontSize: 12, color: AegisReaderTheme.textMuted),
-                    ),
-                    const SizedBox(height: 12),
-                    TextField(
-                      controller: userIdCtrl,
-                      enabled: !submitting,
-                      autofocus: initialUserId.isEmpty,
-                      decoration: const InputDecoration(
-                        labelText: '알라딘 아이디',
-                        isDense: true,
-                      ),
-                      textInputAction: TextInputAction.next,
-                    ),
-                    const SizedBox(height: 10),
-                    TextField(
-                      controller: pwCtrl,
-                      enabled: !submitting,
-                      autofocus: initialUserId.isNotEmpty,
-                      obscureText: obscurePw,
-                      onSubmitted: (_) => submit(),
-                      decoration: InputDecoration(
-                        labelText: '비밀번호',
-                        isDense: true,
-                        suffixIcon: IconButton(
-                          icon: Icon(obscurePw ? Icons.visibility_off : Icons.visibility, size: 18),
-                          onPressed: () => setDialogState(() => obscurePw = !obscurePw),
-                        ),
-                      ),
-                    ),
-                    const SizedBox(height: 8),
-                    const Text(
-                      '아이디와 비밀번호는 알라딘 서버로만 직접 전송되며 기기나 변환 서버에 저장되지 않습니다.',
-                      style: TextStyle(fontSize: 11, color: AegisReaderTheme.textMuted),
-                    ),
-                    if (errorText != null) ...[
-                      const SizedBox(height: 8),
-                      Text(
-                        errorText!,
-                        style: const TextStyle(fontSize: 12, color: AegisReaderTheme.errorColor),
-                      ),
-                    ],
-                  ],
-                ),
-              ),
-              actions: [
-                TextButton(
-                  onPressed: submitting ? null : () => Navigator.of(ctx).pop(false),
-                  child: const Text('취소'),
-                ),
-                ElevatedButton(
-                  onPressed: submitting ? null : submit,
-                  child: submitting
-                      ? const SizedBox(
-                          width: 14,
-                          height: 14,
-                          child: CircularProgressIndicator(strokeWidth: 2),
-                        )
-                      : const Text('로그인'),
-                ),
-              ],
-            );
-          },
-        ),
-      );
-      return loggedIn == true;
-    } finally {
-      if (mounted && _isAladinLoggingIn) {
-        setState(() => _isAladinLoggingIn = false);
-      }
-      userIdCtrl.dispose();
-      pwCtrl.dispose();
     }
   }
 
@@ -1566,16 +1435,6 @@ class _HomePageState extends State<HomePage> {
     if (deviceId.isEmpty) {
       _showSnackBar('디바이스 ID를 먼저 입력하거나 우측 [파일에서 추출]을 눌러주세요.', isError: true);
       return;
-    }
-
-    if (Platform.isMacOS && _selectedService == 'service3') {
-      final needsLogin = targets.any((b) => !b.isDirectory || !FolderScanner.hasAladinRightsXml(b.path));
-      if (needsLogin && !FolderScanner.hasAladinAuthToken) {
-        final loggedIn = await _showAladinLoginDialog();
-        if (!loggedIn || !FolderScanner.hasAladinAuthToken) {
-          return;
-        }
-      }
     }
 
     final outDir = Directory(_outputDirController.text.trim());
@@ -1685,11 +1544,6 @@ class _HomePageState extends State<HomePage> {
           book.progress = 0.0;
         });
 
-        final requireLicenseOnMacOs =
-            Platform.isMacOS &&
-            _selectedService == 'service3' &&
-            (!book.isDirectory || !FolderScanner.hasAladinRightsXml(book.path));
-
         final results = await _apiService.decryptBook(
           rawUrl: _serverUrlController.text,
           serviceId: _selectedService,
@@ -1702,11 +1556,13 @@ class _HomePageState extends State<HomePage> {
           userNo: book.userNo,
           downloadKeyEnc: book.downloadKeyEnc,
           downloadKeyId: book.downloadKeyId,
-          selectedDevice: _selectedDevice,
+          selectedDevice: _selectedDevice ??
+              (_selectedService == 'service3'
+                  ? FolderScanner.findCachedAladinDevice(deviceId)
+                  : null),
           clientType: 'flutter_client',
           removeWatermark: _removeWatermark,
           parallel: true,
-          requireLicenseOnMacOs: requireLicenseOnMacOs,
           cancelToken: _currentCancelToken,
           onStatusUpdate: (msg) {
             if (mounted) {
@@ -2050,11 +1906,6 @@ class _HomePageState extends State<HomePage> {
                           onManualFilePick: _manualPickFileForDeviceId,
                           onChanged: _onDeviceIdChanged,
                           onSubmitted: (_) => _checkDeviceId(),
-                          isAladinLoggedIn: FolderScanner.hasAladinAuthToken,
-                          aladinLoginUserId: FolderScanner.aladinAuthUserId,
-                          isAladinLoggingIn: _isAladinLoggingIn,
-                          onAladinLogin: _showAladinLoginDialog,
-                          onAladinLogout: _handleAladinLogout,
                         ),
 
                         const SizedBox(height: 6),

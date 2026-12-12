@@ -935,61 +935,36 @@ foreach (\$line in \$lines) {
   static List<Map<String, dynamic>> get cachedAladinPurchaseList => List.unmodifiable(_cachedAladinPurchaseList);
   static Map<String, dynamic>? _cachedAladinUser;
   static Map<String, dynamic>? get cachedAladinUser => _cachedAladinUser != null ? Map.unmodifiable(_cachedAladinUser!) : null;
+  static final List<ExtractedDevice> _cachedAladinDevices = [];
+  static List<ExtractedDevice> get cachedAladinDevices => List.unmodifiable(_cachedAladinDevices);
 
-  static String? _aladinAuthToken;
-  static String? _aladinAuthUserId;
-  static String? _aladinAuthUserNo;
-  static int? _aladinAuthCustKey;
-
-  static String? get aladinAuthToken => _aladinAuthToken;
-  static String? get aladinAuthUserId => _aladinAuthUserId;
-  static String? get aladinAuthUserNo => _aladinAuthUserNo;
-  static int? get aladinAuthCustKey => _aladinAuthCustKey;
-  static bool get hasAladinAuthToken =>
-      _aladinAuthToken != null && _aladinAuthToken!.trim().startsWith('eyJ');
-
-  /// 직접 로그인 API로 획득한 알라딘 JWT 세션을 메모리(비영구)에 저장합니다.
-  static void setAladinAuthSession({
-    required String authToken,
-    String? userId,
-    String? userNo,
-    int? custKey,
-  }) {
-    final cleanToken = authToken.trim();
-    _aladinAuthToken = cleanToken.isNotEmpty ? cleanToken : null;
-    if (userId != null && userId.trim().isNotEmpty) {
-      _aladinAuthUserId = userId.trim();
+  /// '디바이스 ID 추출' 시 DB 테이블(Device / ZDEVICEINFO)에서 함께 읽어온 디바이스 목록 캐싱
+  static void cacheAladinDevices(List<ExtractedDevice> devices) {
+    _cachedAladinDevices.clear();
+    for (final d in devices) {
+      if (d.deviceId.trim().isNotEmpty) {
+        _cachedAladinDevices.add(
+          ExtractedDevice(
+            deviceId: d.deviceId.trim(),
+            deviceName: d.deviceName.trim(),
+            deviceType: d.deviceType.trim().isNotEmpty ? d.deviceType.trim() : 'PC_Aladin',
+            isAuth: d.isAuth,
+          ),
+        );
+      }
     }
-    if (userNo != null && userNo.trim().isNotEmpty) {
-      _aladinAuthUserNo = userNo.trim();
-    }
-    if (custKey != null && custKey > 0) {
-      _aladinAuthCustKey = custKey;
-    }
-
-    final merged = Map<String, dynamic>.from(_cachedAladinUser ?? const {});
-    if (_aladinAuthToken != null) merged['authToken'] = _aladinAuthToken;
-    if (_aladinAuthUserId != null) merged['userId'] = _aladinAuthUserId;
-    if (_aladinAuthUserNo != null) merged['userNo'] = _aladinAuthUserNo;
-    if (_aladinAuthCustKey != null) merged['custKey'] = _aladinAuthCustKey;
-    _cachedAladinUser = merged;
   }
 
-  /// 메모리에 보관된 알라딘 로그인 세션을 초기화합니다.
-  static void clearAladinAuthSession() {
-    _aladinAuthToken = null;
-    _aladinAuthUserId = null;
-    _aladinAuthUserNo = null;
-    _aladinAuthCustKey = null;
-
-    if (_cachedAladinUser != null) {
-      final updated = Map<String, dynamic>.from(_cachedAladinUser!);
-      final existingAuth = updated['authToken']?.toString().trim() ?? '';
-      if (existingAuth.startsWith('eyJ')) {
-        updated.remove('authToken');
+  /// 캐시된 DB 디바이스 목록에서 deviceId에 해당하는 장치(deviceName, deviceType 포함) 조회
+  static ExtractedDevice? findCachedAladinDevice(String deviceId) {
+    final cleanId = deviceId.trim().toLowerCase();
+    if (cleanId.isEmpty) return null;
+    for (final d in _cachedAladinDevices) {
+      if (d.deviceId.trim().toLowerCase() == cleanId) {
+        return d;
       }
-      _cachedAladinUser = updated;
     }
+    return null;
   }
 
   /// 도서 폴더 내에 구버전 오프라인 복호화용 rights.xml이 존재하는지 확인합니다.
@@ -1001,27 +976,13 @@ foreach (\$line in \$lines) {
         File(p.join(bookDirPath, 'rights.xml')).existsSync();
   }
 
-  /// '디바이스 ID 추출' 시 data DB에서 읽어온 사용자 정보(User) 캐싱 (기존 로그인 세션 JWT 보존)
+  /// '디바이스 ID 추출' 시 data DB에서 읽어온 사용자 정보(User) 캐싱
   static void cacheAladinUser(dynamic user) {
-    if (user is! Map) return;
-    final incoming = Map<String, dynamic>.from(user);
-    final merged = Map<String, dynamic>.from(_cachedAladinUser ?? const {});
-    for (final entry in incoming.entries) {
-      final val = entry.value;
-      if (val == null) continue;
-      if (val is String && val.trim().isEmpty) continue;
-      if (val is num && val == 0 && merged[entry.key] is num && (merged[entry.key] as num) > 0) {
-        continue;
-      }
-      merged[entry.key] = val;
+    if (user is Map<String, dynamic>) {
+      _cachedAladinUser = Map<String, dynamic>.from(user);
+    } else if (user is Map) {
+      _cachedAladinUser = Map<String, dynamic>.from(user);
     }
-    if (hasAladinAuthToken) {
-      merged['authToken'] = _aladinAuthToken;
-    }
-    if (_aladinAuthCustKey != null && _aladinAuthCustKey! > 0) {
-      merged['custKey'] ??= _aladinAuthCustKey;
-    }
-    _cachedAladinUser = merged;
   }
 
   /// '디바이스 ID 추출' 시 data DB에서 읽어온 알라딘 도서 메타데이터(PurchaseList) 캐싱

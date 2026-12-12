@@ -17,11 +17,6 @@ class DeviceIdCard extends StatelessWidget {
   final ValueChanged<String>? onChanged;
   final ValueChanged<String>? onSubmitted;
   final bool? isMacOsOverride;
-  final bool isAladinLoggedIn;
-  final String? aladinLoginUserId;
-  final bool isAladinLoggingIn;
-  final VoidCallback? onAladinLogin;
-  final VoidCallback? onAladinLogout;
 
   const DeviceIdCard({
     super.key,
@@ -37,11 +32,6 @@ class DeviceIdCard extends StatelessWidget {
     this.onChanged,
     this.onSubmitted,
     this.isMacOsOverride,
-    this.isAladinLoggedIn = false,
-    this.aladinLoginUserId,
-    this.isAladinLoggingIn = false,
-    this.onAladinLogin,
-    this.onAladinLogout,
   });
 
   @override
@@ -158,96 +148,24 @@ class DeviceIdCard extends StatelessWidget {
           color: Colors.amber.withValues(alpha: 0.35),
         ),
       ),
-      child: Column(
+      child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Padding(
-                padding: const EdgeInsets.only(top: 1),
-                child: Icon(Icons.vpn_key_outlined, size: 15, color: Colors.amber.shade300),
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Text(
-                  AegisReaderApiService.aladinMacOsKeychainGuide,
-                  style: TextStyle(
-                    fontSize: 11.5,
-                    color: Colors.amber.shade200,
-                    height: 1.35,
-                  ),
-                ),
-              ),
-            ],
+          Padding(
+            padding: const EdgeInsets.only(top: 1),
+            child: Icon(Icons.vpn_key_outlined, size: 15, color: Colors.amber.shade300),
           ),
-          if (onAladinLogin != null) ...[
-            const SizedBox(height: 6),
-            const Divider(height: 1, color: Color(0x33F59E0B)),
-            const SizedBox(height: 6),
-            Row(
-              children: [
-                Icon(
-                  isAladinLoggedIn ? Icons.verified_user_outlined : Icons.login,
-                  size: 14,
-                  color: isAladinLoggedIn ? AegisReaderTheme.successColor : Colors.amber.shade300,
-                ),
-                const SizedBox(width: 6),
-                Expanded(
-                  child: Text(
-                    isAladinLoggedIn
-                        ? '알라딘 로그인됨${(aladinLoginUserId != null && aladinLoginUserId!.isNotEmpty) ? ' ($aladinLoginUserId)' : ''}'
-                        : '최신 macOS 알라딘 도서 복호화를 위해 로그인이 필요합니다.',
-                    style: TextStyle(
-                      fontSize: 11.5,
-                      fontWeight: FontWeight.w600,
-                      color: isAladinLoggedIn ? AegisReaderTheme.successColor : Colors.amber.shade200,
-                    ),
-                  ),
-                ),
-                if (isAladinLoggedIn) ...[
-                  TextButton(
-                    onPressed: isAladinLoggingIn ? null : onAladinLogin,
-                    style: TextButton.styleFrom(
-                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                      minimumSize: Size.zero,
-                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                      foregroundColor: Colors.amber.shade200,
-                    ),
-                    child: const Text('재로그인', style: TextStyle(fontSize: 11)),
-                  ),
-                  if (onAladinLogout != null)
-                    TextButton(
-                      onPressed: isAladinLoggingIn ? null : onAladinLogout,
-                      style: TextButton.styleFrom(
-                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                        minimumSize: Size.zero,
-                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                        foregroundColor: AegisReaderTheme.textMuted,
-                      ),
-                      child: const Text('로그아웃', style: TextStyle(fontSize: 11)),
-                    ),
-                ] else
-                  OutlinedButton(
-                    onPressed: isAladinLoggingIn ? null : onAladinLogin,
-                    style: OutlinedButton.styleFrom(
-                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                      minimumSize: Size.zero,
-                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                      foregroundColor: Colors.amber.shade200,
-                      side: BorderSide(color: Colors.amber.withValues(alpha: 0.55)),
-                    ),
-                    child: isAladinLoggingIn
-                        ? const SizedBox(
-                            width: 12,
-                            height: 12,
-                            child: CircularProgressIndicator(strokeWidth: 1.8),
-                          )
-                        : const Text('알라딘 로그인', style: TextStyle(fontSize: 11.5)),
-                  ),
-              ],
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              AegisReaderApiService.aladinMacOsKeychainGuide,
+              style: TextStyle(
+                fontSize: 11.5,
+                color: Colors.amber.shade200,
+                height: 1.35,
+              ),
             ),
-          ],
+          ),
         ],
       ),
     );

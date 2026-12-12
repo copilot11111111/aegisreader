@@ -37,26 +37,6 @@ class DecryptedFileResult {
   }
 }
 
-class AladinLoginResult {
-  final String authToken;
-  final String token;
-  final String userId;
-  final String userNo;
-  final int custKey;
-  final List<ExtractedDevice> devices;
-  final ExtractedDevice? matchedDevice;
-
-  AladinLoginResult({
-    required this.authToken,
-    required this.token,
-    required this.userId,
-    required this.userNo,
-    required this.custKey,
-    required this.devices,
-    this.matchedDevice,
-  });
-}
-
 class AegisReaderApiService {
   static const String defaultApiUrl = 'https://aegisreader.com/api';
 
@@ -575,26 +555,10 @@ class AegisReaderApiService {
             .where((d) => d.deviceId.isNotEmpty)
             .toList();
 
-        // 알라딘(service3)의 경우 data 테이블 내부 ID 값이 TPM1: 또는 DP1:으로 암호화되어 있을 수 있으므로
-        // CngKey로 복호화 처리하여 반환
+        // 알라딘(service3)의 경우 data 테이블 내부 ID/Name 값이 TPM1: 또는 DP1:으로 암호화되어 있을 수 있으므로
+        // CngKey로 복호화 처리하고 캐싱하여 반환
         if (serviceId == 'service3') {
-          final rawIds = devices.map((d) => d.deviceId).toList();
-          if (rawIds.any((id) => id.startsWith('TPM1:') || id.startsWith('DP1:'))) {
-            try {
-              final decryptedIds = await FolderScanner.decryptAladinStrings(rawIds);
-              if (decryptedIds.length == devices.length) {
-                return List.generate(
-                  devices.length,
-                  (i) => ExtractedDevice(
-                    deviceId: decryptedIds[i],
-                    deviceName: devices[i].deviceName,
-                    deviceType: devices[i].deviceType,
-                    isAuth: devices[i].isAuth,
-                  ),
-                );
-              }
-            } catch (_) {}
-          }
+          return processAndCacheAladinDevices(devices);
         }
 
         return devices;
@@ -606,16 +570,12 @@ class AegisReaderApiService {
               .toList() ??
           [];
 
-      if (serviceId == 'service3' && ids.any((id) => id.startsWith('TPM1:') || id.startsWith('DP1:'))) {
-        try {
-          final decrypted = await FolderScanner.decryptAladinStrings(ids);
-          if (decrypted.length == ids.length) {
-            return decrypted.map((id) => ExtractedDevice(deviceId: id)).toList();
-          }
-        } catch (_) {}
+      final fallbackDevices = ids.map((id) => ExtractedDevice(deviceId: id)).toList();
+      if (serviceId == 'service3') {
+        return processAndCacheAladinDevices(fallbackDevices);
       }
 
-      return ids.map((id) => ExtractedDevice(deviceId: id)).toList();
+      return fallbackDevices;
     } else {
       final msg = extractServerErrorMessage(response.data) ?? 'Device ID 추출 실패';
       throw Exception(msg);
@@ -757,203 +717,97 @@ class AegisReaderApiService {
     return <String, dynamic>{};
   }
 
-  /// 알라딘 직접 로그인 API(/Service/AuthService/secure/api/v2/auth) 요청 바디를 생성합니다.
-  static Map<String, dynamic> buildAladinLoginPayload({
-    required String userId,
-    required String password,
-    required String deviceId,
-    String? deviceName,
-    String? deviceType,
-    bool? isMacOsOverride,
-  }) {
-    final isMacOs = isMacOsOverride ?? Platform.isMacOS;
-    final cleanDeviceId = deviceId.trim();
-    final cleanName = (deviceName != null && deviceName.trim().isNotEmpty)
-        ? deviceName.trim()
-        : (isMacOs ? 'Mac' : 'PC');
-    final cleanType = (deviceType != null && deviceType.trim().isNotEmpty)
-        ? deviceType.trim()
-        : (isMacOs ? 'i-OS' : 'PC_Aladin');
-
-    return {
-      'storeId': 'keph_aladin',
-      'userId': userId.trim(),
-      'password': password,
-      'appId': '3',
-      'pushToken': '',
-      'deviceInfo': {
-        'deviceId': cleanDeviceId,
-        'deviceName': cleanName,
-        'deviceType': cleanType,
-      },
-      'trace': isMacOs
-          ? {
-              'applicationVersion': '2026.6.11',
-              'deviceModel': 'Mac',
-              'osVersion': '15.0',
-              'packageName': 'kr.co.aladin.eBookViewer',
-              'osType': 'iOS',
-            }
-          : {
-              'applicationVersion': '2026.11.1.0',
-              'deviceModel': 'PC_Aladin',
-            },
-    };
+  static bool _needsAladinDeviceStringDecryption(String value) {
+    final trimmed = value.trim();
+    return trimmed.startsWith('TPM1:') || trimmed.startsWith('DP1:');
   }
 
-  /// 알라딘 인증 서버에 직접 로그인하여 인메모리 JWT 세션을 획득합니다.
-  /// 아이디/비밀번호는 변환 백엔드로 전송하거나 디스크에 저장하지 않습니다.
-  Future<AladinLoginResult> loginAladin({
-    required String userId,
-    required String password,
-    required String deviceId,
-    String? deviceName,
-    String? deviceType,
-    bool? isMacOsOverride,
-    Dio? httpClient,
+  /// DB 테이블(Device / ZDEVICEINFO)에서 추출된 알라딘 디바이스 목록(deviceId, deviceName 포함)을
+  /// 필요 시 일괄 복호화하고 캐시에 저장합니다.
+  static Future<List<ExtractedDevice>> processAndCacheAladinDevices(
+    List<ExtractedDevice> rawDevices, {
+    Future<List<String>> Function(List<String>)? decryptStrings,
   }) async {
-    final cleanUserId = userId.trim();
-    final cleanDeviceId = deviceId.trim();
-    if (cleanUserId.isEmpty) {
-      throw Exception('알라딘 아이디를 입력해주세요.');
-    }
-    if (password.isEmpty) {
-      throw Exception('알라딘 비밀번호를 입력해주세요.');
-    }
-    if (cleanDeviceId.isEmpty) {
-      throw Exception('Device ID를 먼저 입력한 뒤 알라딘 로그인을 진행해주세요.');
-    }
+    final normalized = rawDevices
+        .map(
+          (d) => ExtractedDevice(
+            deviceId: d.deviceId.trim(),
+            deviceName: d.deviceName.trim(),
+            deviceType: d.deviceType.trim().isNotEmpty ? d.deviceType.trim() : 'PC_Aladin',
+            isAuth: d.isAuth,
+          ),
+        )
+        .where((d) => d.deviceId.isNotEmpty)
+        .toList();
 
-    final isMacOs = isMacOsOverride ?? Platform.isMacOS;
-    final client = httpClient ?? Dio();
-    final payload = buildAladinLoginPayload(
-      userId: cleanUserId,
-      password: password,
-      deviceId: cleanDeviceId,
-      deviceName: deviceName,
-      deviceType: deviceType,
-      isMacOsOverride: isMacOs,
-    );
-
-    final Response<dynamic> res;
-    try {
-      res = await client.post(
-        'https://sync.ebook.aladin.co.kr/Service/AuthService/secure/api/v2/auth',
-        data: payload,
-        options: Options(
-          headers: {
-            'Content-Type': 'application/json',
-            'Accept': 'application/json',
-            'User-Agent': isMacOs ? 'AladinEbook/2026.6.11' : 'AladinEbookViewer/2026.11.1.0',
-          },
-          sendTimeout: const Duration(seconds: 15),
-          receiveTimeout: const Duration(seconds: 15),
-        ),
-      );
-    } on DioException catch (e) {
-      final msg = extractServerErrorMessage(e.response?.data) ??
-          (e.response?.data is Map ? e.response!.data['resultMessage']?.toString() : null) ??
-          '알라딘 로그인 요청에 실패했습니다. 네트워크 상태를 확인해주세요.';
-      throw Exception(msg);
-    }
-
-    if (res.data is! Map) {
-      throw Exception('알라딘 로그인 응답 형식이 올바르지 않습니다.');
-    }
-    final data = res.data is Map<String, dynamic>
-        ? res.data as Map<String, dynamic>
-        : Map<String, dynamic>.from(res.data as Map);
-
-    final resultCodeInt = int.tryParse(data['resultCode']?.toString().trim() ?? '');
-    final isOk = resultCodeInt == 100 || resultCodeInt == 1;
-    if (!isOk) {
-      final errMsg = data['resultMessage']?.toString().trim();
-      throw Exception(
-        (errMsg != null && errMsg.isNotEmpty) ? errMsg : '알라딘 로그인에 실패했습니다.',
-      );
-    }
-
-    final authToken = data['authToken']?.toString().trim() ?? '';
-    if (!authToken.startsWith('eyJ')) {
-      throw Exception('알라딘 로그인 응답에 유효한 JWT(authToken)가 포함되지 않았습니다.');
-    }
-
-    final token = data['token']?.toString().trim() ?? '';
-    final resolvedUserId = (data['userId'] ?? data['userID'] ?? cleanUserId).toString().trim();
-    final resolvedUserNo = data['userNo']?.toString().trim() ?? '';
-
-    int custKey = 0;
-    try {
-      final claims = _parseJwtClaims(authToken);
-      if (claims['sub'] != null) {
-        custKey = int.tryParse(claims['sub'].toString()) ?? 0;
+    final encryptedInputs = <String>[];
+    for (final d in normalized) {
+      if (_needsAladinDeviceStringDecryption(d.deviceId)) {
+        encryptedInputs.add(d.deviceId);
       }
-    } catch (_) {}
-    if (custKey <= 0 && resolvedUserNo.isNotEmpty) {
-      final digits = RegExp(r'\d+').firstMatch(resolvedUserNo)?.group(0);
-      if (digits != null) {
-        custKey = int.tryParse(digits) ?? 0;
+      if (_needsAladinDeviceStringDecryption(d.deviceName)) {
+        encryptedInputs.add(d.deviceName);
       }
     }
 
-    final rawDeviceList = data['deviceList'];
-    final devices = <ExtractedDevice>[];
-    if (rawDeviceList is List) {
-      for (final item in rawDeviceList) {
-        if (item is Map) {
-          final m = Map<String, dynamic>.from(item);
-          final id = (m['deviceId'] ?? m['deviceID'] ?? '').toString().trim();
-          if (id.isEmpty) continue;
-          devices.add(
-            ExtractedDevice(
+    var resolved = normalized;
+    if (encryptedInputs.isNotEmpty) {
+      try {
+        final decFn = decryptStrings ?? FolderScanner.decryptAladinStrings;
+        final decrypted = await decFn(encryptedInputs);
+        if (decrypted.length == encryptedInputs.length) {
+          var cursor = 0;
+          resolved = normalized.map((d) {
+            final id = _needsAladinDeviceStringDecryption(d.deviceId)
+                ? decrypted[cursor++].trim()
+                : d.deviceId;
+            final name = _needsAladinDeviceStringDecryption(d.deviceName)
+                ? decrypted[cursor++].trim()
+                : d.deviceName;
+            return ExtractedDevice(
               deviceId: id,
-              deviceName: m['deviceName']?.toString().trim() ?? '',
-              deviceType: m['deviceType']?.toString().trim() ?? (isMacOs ? 'i-OS' : 'PC_Aladin'),
-              isAuth: (m['isAuth'] is num) ? (m['isAuth'] as num).toInt() : 1,
-            ),
-          );
+              deviceName: name,
+              deviceType: d.deviceType,
+              isAuth: d.isAuth,
+            );
+          }).toList();
         }
-      }
+      } catch (_) {}
     }
 
-    ExtractedDevice? matchedDevice;
-    for (final d in devices) {
-      if (d.deviceId.toLowerCase() == cleanDeviceId.toLowerCase()) {
-        matchedDevice = d;
-        break;
-      }
-    }
-    if (matchedDevice == null && data['deviceInfo'] is Map) {
-      final di = Map<String, dynamic>.from(data['deviceInfo'] as Map);
-      final diId = (di['deviceId'] ?? di['deviceID'] ?? '').toString().trim();
-      if (diId.isNotEmpty) {
-        matchedDevice = ExtractedDevice(
-          deviceId: diId,
-          deviceName: di['deviceName']?.toString().trim() ?? '',
-          deviceType: di['deviceType']?.toString().trim() ?? (isMacOs ? 'i-OS' : 'PC_Aladin'),
-        );
-      }
-    }
-
-    FolderScanner.setAladinAuthSession(
-      authToken: authToken,
-      userId: resolvedUserId,
-      userNo: resolvedUserNo,
-      custKey: custKey,
-    );
-
-    return AladinLoginResult(
-      authToken: authToken,
-      token: token,
-      userId: resolvedUserId,
-      userNo: resolvedUserNo,
-      custKey: custKey,
-      devices: devices,
-      matchedDevice: matchedDevice,
-    );
+    FolderScanner.cacheAladinDevices(resolved);
+    return resolved;
   }
 
-  /// 1차 라이선스 요청 페이로드를 생성합니다 (macOS: api/Content/download, Windows: v1/drm/license).
+  /// DB 테이블(Device / ZDEVICEINFO)에서 deviceId와 함께 읽어온 deviceName/deviceType을 우선 해석합니다.
+  static ExtractedDevice? resolveAladinDevice({
+    required String deviceId,
+    ExtractedDevice? selectedDevice,
+  }) {
+    final cleanId = deviceId.trim();
+    if (cleanId.isEmpty) return null;
+    final lowerId = cleanId.toLowerCase();
+    final cached = FolderScanner.findCachedAladinDevice(cleanId);
+
+    if (selectedDevice != null && selectedDevice.deviceId.trim().toLowerCase() == lowerId) {
+      final name = selectedDevice.deviceName.trim().isNotEmpty
+          ? selectedDevice.deviceName.trim()
+          : (cached?.deviceName.trim() ?? '');
+      final type = selectedDevice.deviceType.trim().isNotEmpty
+          ? selectedDevice.deviceType.trim()
+          : (cached?.deviceType.trim() ?? 'PC_Aladin');
+      return ExtractedDevice(
+        deviceId: cleanId,
+        deviceName: name,
+        deviceType: type,
+        isAuth: selectedDevice.isAuth,
+      );
+    }
+
+    return cached;
+  }
+
+  /// 1차 라이선스 요청 페이로드를 생성합니다 (Windows: v1/drm/license).
   static Map<String, dynamic> buildAladinStep1LicensePayload({
     required int custKey,
     required String orderNo,
@@ -965,29 +819,7 @@ class AegisReaderApiService {
     required String deviceName,
     required String deviceType,
     required Map<String, dynamic> trace,
-    required bool isMacOs,
   }) {
-    final deviceInfo = {
-      'deviceId': deviceId,
-      'deviceName': deviceName,
-      'deviceType': deviceType,
-    };
-
-    if (isMacOs) {
-      return {
-        'ebookId': ebookId,
-        'custKey': custKey,
-        'itemId': itemId,
-        'orderNo': orderNo,
-        'saleType': saleType,
-        'summaryType': 0,
-        'rentPeriod': rentPeriod,
-        'licenseId': '',
-        'deviceInfo': deviceInfo,
-        'trace': trace,
-      };
-    }
-
     return {
       'custKey': custKey,
       'orderNo': orderNo,
@@ -997,7 +829,11 @@ class AegisReaderApiService {
       'productType': 0,
       'saleType': saleType,
       'rentPeriod': rentPeriod,
-      'deviceInfo': deviceInfo,
+      'deviceInfo': {
+        'deviceId': deviceId,
+        'deviceName': deviceName,
+        'deviceType': deviceType,
+      },
       'trace': trace,
     };
   }
@@ -1009,12 +845,9 @@ class AegisReaderApiService {
     String? metaFilePath,
     String? clientBookPath,
     ExtractedDevice? selectedDevice,
-    String? authTokenOverride,
-    bool? isMacOsOverride,
     void Function(String msg)? onStatusUpdate,
   }) async {
     final apiUrl = normalizeApiUrl(rawUrl);
-    final isMacOs = isMacOsOverride ?? Platform.isMacOS;
     try {
       final cleanItemId = itemId.trim();
       var cachedItem = _findAladinPurchaseItem(
@@ -1022,9 +855,18 @@ class AegisReaderApiService {
         clientBookPath: clientBookPath,
       );
       var user = FolderScanner.cachedAladinUser;
+      var resolvedDevice = resolveAladinDevice(
+        deviceId: deviceId,
+        selectedDevice: selectedDevice,
+      );
 
-      // 캐시된 purchaseList에 해당 도서가 없거나 user 정보가 비어있다면, metaFilePath를 통해 /deviceid 동기화 시도
-      if ((cachedItem.isEmpty || user == null) && metaFilePath != null && metaFilePath.isNotEmpty) {
+      // 캐시된 purchaseList/user/device(deviceName)가 비어있다면 metaFilePath를 통해 /deviceid 동기화 시도
+      if ((cachedItem.isEmpty ||
+              user == null ||
+              resolvedDevice == null ||
+              resolvedDevice.deviceName.trim().isEmpty) &&
+          metaFilePath != null &&
+          metaFilePath.isNotEmpty) {
         try {
           onStatusUpdate?.call('도서 메타데이터 자동 동기화 중...');
           await extractDeviceIdFromFile(
@@ -1037,6 +879,10 @@ class AegisReaderApiService {
             clientBookPath: clientBookPath,
           );
           user = FolderScanner.cachedAladinUser;
+          resolvedDevice = resolveAladinDevice(
+            deviceId: deviceId,
+            selectedDevice: selectedDevice,
+          );
         } catch (e) {
           // ignore: avoid_print
         }
@@ -1051,26 +897,20 @@ class AegisReaderApiService {
       }
 
       user = FolderScanner.cachedAladinUser;
-      int custKey = FolderScanner.aladinAuthCustKey ?? 0;
+      int custKey = 0;
       String rawAuthToken = '';
       if (user != null) {
-        if (custKey <= 0) {
-          if (user['custKey'] is num) {
-            custKey = (user['custKey'] as num).toInt();
-          } else if (user['custKey'] != null) {
-            custKey = int.tryParse(user['custKey'].toString()) ?? 0;
-          }
+        if (user['custKey'] is num) {
+          custKey = (user['custKey'] as num).toInt();
+        } else if (user['custKey'] != null) {
+          custKey = int.tryParse(user['custKey'].toString()) ?? 0;
         }
         rawAuthToken = user['authToken']?.toString().trim() ?? '';
       }
 
       String jwt = '';
       String customerId = '';
-      if (authTokenOverride != null && authTokenOverride.trim().startsWith('eyJ')) {
-        jwt = authTokenOverride.trim();
-      } else if (FolderScanner.hasAladinAuthToken) {
-        jwt = FolderScanner.aladinAuthToken!.trim();
-      } else if (rawAuthToken.startsWith('eyJ')) {
+      if (rawAuthToken.startsWith('eyJ')) {
         jwt = rawAuthToken;
       } else if (rawAuthToken.isNotEmpty) {
         final decList = await FolderScanner.decryptAladinStrings([rawAuthToken]);
@@ -1080,11 +920,7 @@ class AegisReaderApiService {
       }
 
       if (jwt.isEmpty) {
-        throw Exception(
-          isMacOs
-              ? '알라딘 로그인 인증 토큰이 없습니다. 앱에서 [알라딘 로그인]을 먼저 진행해주세요.'
-              : '알라딘 로그인 인증 토큰이 없거나 복호화되지 않았습니다.',
-        );
+        throw Exception('알라딘 로그인 인증 토큰이 없거나 복호화되지 않았습니다.');
       }
 
       // JWT payload 파싱하여 customer_id 및 custKey 도출
@@ -1102,34 +938,24 @@ class AegisReaderApiService {
         }
       }
 
-      if (!isMacOs && customerId.isEmpty) {
+      if (customerId.isEmpty) {
         throw Exception('알라딘 JWT에서 customer_id를 파싱하지 못했습니다.');
       }
 
       final saleType = int.tryParse(cachedItem['saleType']?.toString() ?? '') ?? 1;
       final rentPeriod = int.tryParse(cachedItem['rentPeriod']?.toString() ?? '') ?? 0;
-      final deviceName = (selectedDevice != null && selectedDevice.deviceName.trim().isNotEmpty)
-          ? selectedDevice.deviceName.trim()
-          : (isMacOs ? 'Mac' : 'PC');
-      final deviceType = (selectedDevice != null && selectedDevice.deviceType.trim().isNotEmpty)
-          ? selectedDevice.deviceType.trim()
-          : (isMacOs ? 'i-OS' : 'PC_Aladin');
-      final traceMap = isMacOs
-          ? {
-              'applicationVersion': '2026.6.11',
-              'deviceModel': 'Mac',
-              'osVersion': '15.0',
-              'packageName': 'kr.co.aladin.eBookViewer',
-              'osType': 'iOS',
-            }
-          : {
-              'applicationVersion': '2026.11.1.0',
-              'deviceModel': 'PC_Aladin',
-            };
-      final aladinUserAgent = isMacOs ? 'AladinEbook/2026.6.11' : 'AladinEbookViewer/2026.11.1.0';
-      final step1Url = isMacOs
-          ? 'https://sync.ebook.aladin.co.kr/Service/LicenseService/secure/api/Content/download'
-          : 'https://sync.ebook.aladin.co.kr/Service/LicenseService/api/v1/drm/license/$customerId';
+      final deviceName = (resolvedDevice != null && resolvedDevice.deviceName.trim().isNotEmpty)
+          ? resolvedDevice.deviceName.trim()
+          : 'PC';
+      final deviceType = (resolvedDevice != null && resolvedDevice.deviceType.trim().isNotEmpty)
+          ? resolvedDevice.deviceType.trim()
+          : 'PC_Aladin';
+      const traceMap = {
+        'applicationVersion': '2026.11.3.0',
+        'deviceModel': 'PC_Aladin',
+      };
+      const aladinUserAgent = 'AladinEbookViewer/2026.11.3.0';
+      final step1Url = 'https://sync.ebook.aladin.co.kr/Service/LicenseService/api/v1/drm/license/$customerId';
       final step1Payload = buildAladinStep1LicensePayload(
         custKey: custKey,
         orderNo: orderNo,
@@ -1141,7 +967,6 @@ class AegisReaderApiService {
         deviceName: deviceName,
         deviceType: deviceType,
         trace: traceMap,
-        isMacOs: isMacOs,
       );
 
       onStatusUpdate?.call('라이선스 요청 중...');
@@ -1278,7 +1103,6 @@ class AegisReaderApiService {
     String clientType = 'flutter_client',
     bool removeWatermark = false,
     bool parallel = true,
-    bool requireLicenseOnMacOs = false,
     ProgressCallback? onSendProgress,
     void Function(String message)? onStatusUpdate,
     CancelToken? cancelToken,
@@ -1311,6 +1135,12 @@ class AegisReaderApiService {
           ? bookNo.trim()
           : p.basename(filePath).replaceAll(RegExp(r'\.(epub_comic|epub|zip|cpub)$', caseSensitive: false), '').trim();
 
+      final resolvedDevice = resolveAladinDevice(
+            deviceId: deviceId,
+            selectedDevice: selectedDevice,
+          ) ??
+          selectedDevice;
+
       if (effectiveItemId.isNotEmpty && Platform.isWindows) {
         onStatusUpdate?.call('도서 권한 키 확인 중...');
         try {
@@ -1336,7 +1166,7 @@ class AegisReaderApiService {
             downloadKeyId: effectiveDlKeyId,
             dataDbPath: metaFilePath,
             metaKey: metaKey,
-            device: selectedDevice,
+            device: resolvedDevice,
           );
           if (v4Keys != null) {
             aladinPrivKey = v4Keys.privKey;
@@ -1358,7 +1188,7 @@ class AegisReaderApiService {
             deviceId: deviceId,
             metaFilePath: metaFilePath,
             clientBookPath: clientBookPath,
-            selectedDevice: selectedDevice,
+            selectedDevice: resolvedDevice,
             onStatusUpdate: onStatusUpdate,
           );
           if (aladinStep2Params != null) {
@@ -1384,17 +1214,6 @@ class AegisReaderApiService {
             }
           } catch (_) {}
         }
-      } else if (effectiveItemId.isNotEmpty && Platform.isMacOS && requireLicenseOnMacOs) {
-        onStatusUpdate?.call('도서 라이선스 발급 요청 중...');
-        aladinStep2Params = await fetchAladinLicenseParams(
-          rawUrl: rawUrl,
-          itemId: effectiveItemId,
-          deviceId: deviceId,
-          metaFilePath: metaFilePath,
-          clientBookPath: clientBookPath,
-          selectedDevice: selectedDevice,
-          onStatusUpdate: onStatusUpdate,
-        );
       }
     }
 
